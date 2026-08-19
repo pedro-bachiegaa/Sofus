@@ -23,7 +23,16 @@
 
     <section id="dashboard" hidden>
       <p id="dashboard-status"></p>
-      <p class="hint">Busca de arquivos, câmera e histórico do Arduino chegam nas próximas fases.</p>
+
+      <div id="chat-log" aria-live="polite"></div>
+      <p id="chat-status" class="hint"></p>
+
+      <form id="chat-form">
+        <input id="chat-input" type="text" placeholder="Digite uma mensagem..." autocomplete="off" required />
+        <button type="submit">Enviar</button>
+      </form>
+
+      <p class="hint">Câmera e histórico do Arduino chegam nas próximas fases.</p>
       <button id="logout-button" type="button">Sair</button>
     </section>
   </main>

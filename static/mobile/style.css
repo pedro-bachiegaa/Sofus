@@ -94,3 +94,60 @@ button:hover {
   opacity: 0.7;
   font-size: 0.9rem;
 }
+
+#chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin: 1rem 0;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+
+.msg {
+  padding: 0.65rem 0.9rem;
+  border-radius: 0.9rem;
+  max-width: 85%;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.95rem;
+  line-height: 1.4;
+}
+
+.msg-user {
+  align-self: flex-end;
+  background: #4b6bfb;
+  color: #fff;
+  border-bottom-right-radius: 0.2rem;
+}
+
+.msg-assistant {
+  align-self: flex-start;
+  background: rgba(128, 128, 128, 0.18);
+  border-bottom-left-radius: 0.2rem;
+}
+
+#chat-status {
+  min-height: 1.2rem;
+  margin: 0 0 0.5rem;
+}
+
+#chat-form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+#chat-input {
+  flex: 1;
+  padding: 0.75rem 0.9rem;
+  border-radius: 0.6rem;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  font-size: 1rem;
+  background: transparent;
+  color: inherit;
+}
+
+#chat-input:focus {
+  outline: 2px solid #4b6bfb;
+}
