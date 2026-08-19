@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sofos Remoto</title>
+  <link rel="stylesheet" href="/static/mobile/style.css" />
+</head>
+<body>
+  <header>
+    <h1>Sofos Remoto</h1>
+  </header>
+
+  <main>
+    <section id="login-screen">
+      <form id="login-form">
+        <label for="pin-input">PIN de acesso</label>
+        <input id="pin-input" type="password" inputmode="numeric" autocomplete="off" required />
+        <button type="submit">Entrar</button>
+        <p id="login-error" class="error" hidden></p>
+      </form>
+    </section>
+
+    <section id="dashboard" hidden>
+      <p id="dashboard-status"></p>
+      <p class="hint">Busca de arquivos, câmera e histórico do Arduino chegam nas próximas fases.</p>
+      <button id="logout-button" type="button">Sair</button>
+    </section>
+  </main>
+
+  <script src="/static/mobile/main.js"></script>
+</body>
+</html>

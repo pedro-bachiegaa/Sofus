@@ -1,0 +1,96 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: #f3f2ee;
+  color: #1a1a1a;
+}
+
+@media (prefers-color-scheme: dark) {
+  body {
+    background: #16161a;
+    color: #f0f0f0;
+  }
+}
+
+header {
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+header h1 {
+  margin: 0;
+  font-size: 1.25rem;
+  letter-spacing: 0.02em;
+}
+
+main {
+  padding: 1.5rem 1.25rem;
+  max-width: 420px;
+  margin: 0 auto;
+}
+
+#login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+#login-form label {
+  font-size: 0.9rem;
+  opacity: 0.8;
+}
+
+#pin-input {
+  padding: 0.75rem 0.9rem;
+  border-radius: 0.6rem;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  font-size: 1.1rem;
+  letter-spacing: 0.15em;
+  background: transparent;
+  color: inherit;
+}
+
+#pin-input:focus {
+  outline: 2px solid #4b6bfb;
+}
+
+button {
+  padding: 0.75rem 1.1rem;
+  border: none;
+  border-radius: 0.6rem;
+  background: #4b6bfb;
+  color: #fff;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #3a58e0;
+}
+
+#logout-button {
+  background: transparent;
+  color: inherit;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  margin-top: 1rem;
+}
+
+.error {
+  color: #d64545;
+  font-size: 0.9rem;
+  margin: 0;
+}
+
+.hint {
+  opacity: 0.7;
+  font-size: 0.9rem;
+}

@@ -1,0 +1,200 @@
+:root {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #05070a;
+  font-family: "Consolas", "Courier New", monospace;
+  color: #00dcff;
+}
+
+#sphere-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+#overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Everything below is positioned independently (fixed) rather than via
+   flex layout on #overlay — the two side panels are already taken out of
+   flow by their own `position: fixed`, which left only 3 flex children
+   (top bar, bottom bar, form) for `justify-content: space-between` to
+   distribute — with 3 items that puts the middle one dead center of the
+   viewport, stacking the big numbers right on top of the sphere's core
+   instead of near the bottom. */
+#top-bar {
+  position: fixed;
+  top: 20px;
+  left: 28px;
+  right: 28px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  opacity: 0.85;
+}
+
+#status-label {
+  color: #ffc800;
+}
+
+.panel {
+  position: fixed;
+  top: 60px;
+  width: 220px;
+  padding: 14px 16px;
+  background: rgba(0, 20, 25, 0.5);
+  border: 1px solid rgba(0, 220, 255, 0.35);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+#panel-left {
+  left: 28px;
+  width: 300px;
+}
+
+#panel-right {
+  right: 28px;
+}
+
+.panel-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.panel-row .label {
+  opacity: 0.6;
+  letter-spacing: 0.05em;
+}
+
+.panel-row .value {
+  color: #b4e6ff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.transcript-label {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(0, 220, 255, 0.2);
+  opacity: 0.6;
+  letter-spacing: 0.05em;
+  font-size: 11px;
+}
+
+.transcript-box {
+  margin-top: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #b4e6ff;
+}
+
+.transcript-box::-webkit-scrollbar {
+  width: 5px;
+}
+
+.transcript-box::-webkit-scrollbar-thumb {
+  background: rgba(0, 220, 255, 0.25);
+  border-radius: 3px;
+}
+
+/* Just the live utterance, not a running conversation like the AI transcript
+   box — a short cap keeps panel-right from growing much taller than before. */
+#user-transcript-box {
+  max-height: 60px;
+}
+
+#waveform-canvas {
+  width: 100%;
+  height: 40px;
+  margin-top: 10px;
+  display: block;
+}
+
+#bottom-bar {
+  position: fixed;
+  bottom: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 48px;
+}
+
+.big-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.big-number {
+  font-size: 28px;
+  font-weight: bold;
+  color: #00dcff;
+  text-shadow: 0 0 12px rgba(0, 220, 255, 0.5);
+}
+
+.big-label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  opacity: 0.6;
+  margin-top: 2px;
+}
+
+#chat-form {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(480px, 90vw);
+  pointer-events: auto;
+}
+
+#chat-input {
+  width: 100%;
+  padding: 10px 16px;
+  border-radius: 20px;
+  border: 1px solid rgba(0, 220, 255, 0.4);
+  background: rgba(0, 20, 25, 0.55);
+  color: #e8fbff;
+  font-family: inherit;
+  font-size: 13px;
+  text-align: center;
+}
+
+#chat-input::placeholder {
+  color: rgba(0, 220, 255, 0.45);
+}
+
+#chat-input:focus {
+  outline: none;
+  border-color: #00dcff;
+}
+
+@media (max-width: 720px) {
+  .panel {
+    width: 150px;
+    font-size: 10.5px;
+  }
+}

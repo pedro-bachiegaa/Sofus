@@ -1,0 +1,227 @@
+"""File-system tools for the LLM: list/read files, open them, and run
+existing scripts — all sandboxed to SOFOS_FILES_ROOT (Pedro's OneDrive
+folder, which covers Documentos, Área de Trabalho, etc). No tool here can
+escape that root, create/edit/delete files, or run an arbitrary shell
+string — run_script only executes a script that already exists on disk, by
+path."""
+
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+from config import SOFOS_FILES_ROOT
+
+MAX_LIST_ENTRIES = 200
+MAX_OUTPUT_CHARS = 8000
+SCRIPT_TIMEOUT_SECONDS = 30
+
+_RUNNERS = {
+    ".py": [sys.executable],
+    ".bat": ["cmd", "/c"],
+    ".cmd": ["cmd", "/c"],
+    ".ps1": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+}
+
+
+def _resolve(relative_path: str) -> Path:
+    """Raises ValueError for anything that would escape SOFOS_FILES_ROOT
+    (e.g. "..", an absolute path elsewhere) — every tool below calls this
+    before touching disk."""
+    candidate = (SOFOS_FILES_ROOT / relative_path).resolve()
+    if candidate != SOFOS_FILES_ROOT and SOFOS_FILES_ROOT not in candidate.parents:
+        raise ValueError(f"Caminho fora da pasta permitida: {relative_path}")
+    return candidate
+
+
+LIST_FILES_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "list_files",
+        "description": (
+            "Lista arquivos e pastas dentro da área permitida (a pasta OneDrive "
+            "de Pedro, que cobre Documentos, Área de Trabalho, etc). Use um "
+            "caminho relativo, ex: 'Documentos/IA' ou 'Área de Trabalho'. Deixe "
+            "vazio para listar a raiz."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Caminho relativo à pasta OneDrive. Vazio para a raiz.",
+                }
+            },
+            "required": [],
+        },
+    },
+}
+
+
+def list_files(path: str = "") -> str:
+    try:
+        target = _resolve(path)
+    except ValueError as exc:
+        return str(exc)
+
+    if not target.exists():
+        return f"Caminho não encontrado: {path or '.'}"
+    if not target.is_dir():
+        return f"'{path}' não é uma pasta."
+
+    entries = sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
+    if not entries:
+        return "Pasta vazia."
+
+    lines = [f"- [{'pasta' if e.is_dir() else 'arquivo'}] {e.name}" for e in entries[:MAX_LIST_ENTRIES]]
+    if len(entries) > MAX_LIST_ENTRIES:
+        lines.append(f"... e mais {len(entries) - MAX_LIST_ENTRIES} itens.")
+    return "\n".join(lines)
+
+
+READ_FILE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "read_file",
+        "description": (
+            "Lê o conteúdo de um arquivo de texto dentro da área permitida. Use "
+            "para ver o conteúdo de código, notas, configs, etc."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Caminho relativo à pasta OneDrive, ex: 'Documentos/IA/README.md'.",
+                }
+            },
+            "required": ["path"],
+        },
+    },
+}
+
+
+def read_file(path: str) -> str:
+    try:
+        target = _resolve(path)
+    except ValueError as exc:
+        return str(exc)
+
+    if not target.exists():
+        return f"Arquivo não encontrado: {path}"
+    if not target.is_file():
+        return f"'{path}' não é um arquivo."
+
+    try:
+        content = target.read_text(encoding="utf-8", errors="replace")
+    except Exception as exc:
+        return f"Não consegui ler o arquivo: {exc}"
+
+    if len(content) > MAX_OUTPUT_CHARS:
+        content = content[:MAX_OUTPUT_CHARS] + f"\n\n[conteúdo cortado — arquivo tem {len(content)} caracteres no total]"
+    return content
+
+
+OPEN_PATH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "open_path",
+        "description": (
+            "Abre um arquivo ou pasta no programa padrão do Windows (ex: abre uma "
+            "pasta no Explorer, um PDF no leitor padrão). Use quando o usuário "
+            "pedir para 'abrir' algo que já existe no computador dele."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Caminho relativo à pasta OneDrive do que abrir.",
+                }
+            },
+            "required": ["path"],
+        },
+    },
+}
+
+
+def open_path(path: str) -> str:
+    try:
+        target = _resolve(path)
+    except ValueError as exc:
+        return str(exc)
+
+    if not target.exists():
+        return f"Caminho não encontrado: {path}"
+
+    try:
+        os.startfile(target)
+    except Exception as exc:
+        return f"Não consegui abrir: {exc}"
+    return f"Abri {target.name}."
+
+
+RUN_SCRIPT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "run_script",
+        "description": (
+            "Executa um script que já existe (.py, .bat, .cmd ou .ps1) dentro da "
+            "área permitida e devolve a saída. Não cria nem edita scripts — só "
+            "roda um que já existe. Use quando o usuário pedir para "
+            "'rodar'/'executar' algo."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Caminho relativo à pasta OneDrive do script a rodar, ex: 'Área de Trabalho/script.py'.",
+                },
+                "args": {
+                    "type": "string",
+                    "description": "Argumentos de linha de comando, opcional.",
+                },
+            },
+            "required": ["path"],
+        },
+    },
+}
+
+
+def run_script(path: str, args: str = "") -> str:
+    try:
+        target = _resolve(path)
+    except ValueError as exc:
+        return str(exc)
+
+    if not target.exists() or not target.is_file():
+        return f"Script não encontrado: {path}"
+
+    ext = target.suffix.lower()
+    runner = _RUNNERS.get(ext)
+    if runner is None:
+        return f"Só sei rodar scripts .py, .bat, .cmd ou .ps1 (recebi '{ext}')."
+
+    command = [*runner, str(target)]
+    if args:
+        command.extend(shlex.split(args))
+
+    try:
+        result = subprocess.run(
+            command,
+            cwd=target.parent,
+            capture_output=True,
+            text=True,
+            timeout=SCRIPT_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return f"O script demorou mais de {SCRIPT_TIMEOUT_SECONDS}s e foi interrompido."
+    except Exception as exc:
+        return f"Não consegui rodar o script: {exc}"
+
+    output = ((result.stdout or "") + (result.stderr or "")).strip() or "(sem saída)"
+    if len(output) > MAX_OUTPUT_CHARS:
+        output = output[:MAX_OUTPUT_CHARS] + "\n[saída cortada]"
+    return f"Código de saída: {result.returncode}\n{output}"

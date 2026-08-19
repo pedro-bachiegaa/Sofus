@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sofos</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <canvas id="sphere-canvas"></canvas>
+
+  <div id="overlay">
+    <div id="top-bar">
+      <span id="clock">--:--:--</span>
+      <span id="status-label">INICIANDO</span>
+    </div>
+
+    <div class="panel" id="panel-left">
+      <div class="panel-row"><span class="label">MODELO</span><span class="value" id="stat-model">--</span></div>
+      <div class="panel-row"><span class="label">CONEXÃO</span><span class="value" id="stat-online">--</span></div>
+      <div class="panel-row"><span class="label">ÚLTIMA AÇÃO</span><span class="value" id="stat-action">OCIOSO</span></div>
+      <div class="panel-row"><span class="label">LENDO</span><span class="value" id="stat-reading">—</span></div>
+      <div class="transcript-label">TRANSCRIÇÃO</div>
+      <div id="transcript-box" class="transcript-box"></div>
+    </div>
+
+    <div class="panel" id="panel-right">
+      <div class="panel-row"><span class="label">MENSAGENS</span><span class="value" id="stat-messages">--</span></div>
+      <div class="panel-row"><span class="label">MEMÓRIAS</span><span class="value" id="stat-memories">--</span></div>
+      <div class="panel-row"><span class="label">CONHECIMENTO</span><span class="value" id="stat-knowledge">--</span></div>
+      <canvas id="waveform-canvas"></canvas>
+      <div class="transcript-label">VOCÊ DISSE</div>
+      <div id="user-transcript-box" class="transcript-box"></div>
+    </div>
+
+    <div id="bottom-bar">
+      <div class="big-stat">
+        <span class="big-number" id="big-messages">0</span>
+        <span class="big-label">Mensagens</span>
+      </div>
+      <div class="big-stat">
+        <span class="big-number" id="big-memories">0</span>
+        <span class="big-label">Memórias</span>
+      </div>
+      <div class="big-stat">
+        <span class="big-number" id="big-knowledge">0</span>
+        <span class="big-label">Conhecimento</span>
+      </div>
+    </div>
+
+    <form id="chat-form">
+      <input id="chat-input" type="text" placeholder="Fale com o Sofos..." autocomplete="off" />
+    </form>
+  </div>
+
+  <script type="module" src="/static/main.js"></script>
+</body>
+</html>

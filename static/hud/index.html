@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sofos HUD</title>
+  <link rel="stylesheet" href="/static/hud/style.css" />
+</head>
+<body>
+  <video id="camera-feed" autoplay playsinline muted style="display: none;"></video>
+  <canvas id="hud-canvas"></canvas>
+  <pre id="debug-overlay" class="debug-overlay"></pre>
+  <pre id="agent-panel" class="agent-panel"></pre>
+  <pre id="calibration-panel" class="calibration-panel"></pre>
+  <div id="status-message" class="status-message"></div>
+  <script type="module" src="/static/hud/main.js"></script>
+</body>
+</html>

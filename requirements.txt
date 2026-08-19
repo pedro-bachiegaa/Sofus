@@ -1,0 +1,29 @@
+# ── Backend do Sofos ──────────────────────────────────────
+fastapi
+uvicorn[standard]
+python-dotenv
+pydantic
+requests
+
+# ── IA local ──────────────────────────────────────────────
+ollama                  # cliente oficial do Ollama
+
+# ── Voz — entrada (STT) ───────────────────────────────────
+faster-whisper          # transcrição de voz local (voz.py)
+sounddevice             # captura do microfone (voz.py)
+scipy                   # salvar áudio em .wav (voz.py)
+
+# ── Voz — saída (TTS) ─────────────────────────────────────
+pyttsx3                 # voz offline Microsoft SAPI (voz.py) — sem pygame!
+elevenlabs              # voz premium, opcional (voz.py)
+
+# ── Visão — captura de tela ───────────────────────────────
+mss                     # captura de tela rápida (vision.py)
+Pillow                  # manipulação de imagens (vision.py)
+
+# ── Clique inteligente na tela ────────────────────────────
+pyautogui               # controle do mouse e teclado (clique.py)
+
+# ── Automação do Sala do Futuro ───────────────────────────
+flask
+playwright

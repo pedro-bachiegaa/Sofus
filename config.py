@@ -1,0 +1,39 @@
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BASE_DIR = Path(__file__).resolve().parent
+
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+DB_PATH = os.getenv("SOFOS_DB_PATH", str(BASE_DIR / "sofos.db"))
+TTS_VOICE = os.getenv("SOFOS_TTS_VOICE", "pt-BR-AntonioNeural")
+
+# TTS provider: "edge" (free, edge-tts, default) or "elevenlabs" (paid, more
+# natural — requires SOFOS_ELEVENLABS_API_KEY).
+TTS_PROVIDER = os.getenv("SOFOS_TTS_PROVIDER", "edge")
+ELEVENLABS_API_KEY = os.getenv("SOFOS_ELEVENLABS_API_KEY", "")
+# Default is "Adam", one of ElevenLabs' premade voices available on every
+# account — override with a voice ID from your own ElevenLabs dashboard.
+ELEVENLABS_VOICE_ID = os.getenv("SOFOS_ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB")
+
+# Acesso remoto (celular fora da rede local, via Tailscale).
+SOFOS_MOBILE_PIN = os.getenv("SOFOS_MOBILE_PIN", "")
+SOFOS_SESSION_TTL_DAYS = int(os.getenv("SOFOS_SESSION_TTL_DAYS", "30"))
+_default_folders = [str(Path.home() / name) for name in ("Documents", "Downloads", "Desktop")]
+SOFOS_ALLOWED_FOLDERS = [
+    p.strip() for p in os.getenv("SOFOS_ALLOWED_FOLDERS", ",".join(_default_folders)).split(",") if p.strip()
+]
+SOFOS_SERIAL_PORT = os.getenv("SOFOS_SERIAL_PORT", "")
+SOFOS_SERIAL_BAUD_RATE = int(os.getenv("SOFOS_SERIAL_BAUD_RATE", "9600"))
+
+# Root folder the LLM's file tools (files.py) are allowed to read/open/run
+# scripts from — defaults to the OneDrive folder (two levels up from IA),
+# since on this machine OneDrive is what actually holds Documentos, Área de
+# Trabalho (Desktop), etc — Windows' real folders (Path.home() / "Desktop")
+# are empty shells here because OneDrive has them redirected. Using the
+# OneDrive root avoids hardcoding OS/language-specific folder names.
+SOFOS_FILES_ROOT = Path(os.getenv("SOFOS_FILES_ROOT", str(BASE_DIR.parent.parent)))
