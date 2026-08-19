@@ -277,6 +277,7 @@ APELIDOS_PESSOA = {
     "kawai": "Caue",
     "cauê": "Caue",
     "preto": "Pedro",    # confundido com "Pedro" nos testes anteriores
+    "sofia": "Sophia",   # grafia em português, sem H e com F em vez de PH
 }
 
 
@@ -338,10 +339,14 @@ def eh_script_generico(texto: str) -> bool:
 
 VERBO_TAREFA = re.compile(
     r"\b(abr[ae]|abrir|list\w+|mostr\w+|leia|ler|conte[uú]do|rod[ae]|rodar|"
-    r"execut\w+|inici\w+|acess\w+|pesquis\w+|busc\w+|procur\w+|verific\w+)\b",
+    r"execut\w+|inici\w+|acess\w+|pesquis\w+|busc\w+|procur\w+|verif\w+)\b",
     re.IGNORECASE,
 )
-VERIFICAR_PATTERN = re.compile(r"\bverific\w+\b", re.IGNORECASE)
+# "verific" sozinho não cobre "verifique" (verificar -> verific-ar, mas
+# verific-AR -> verifiQUE no imperativo/subjuntivo, troca de c por qu antes
+# de e — mesmo tipo de bug já visto em "documenta"/"documente" e
+# "anota"/"anote"). "verif" é o radical comum a toda conjugação.
+VERIFICAR_PATTERN = re.compile(r"\bverif\w+\b", re.IGNORECASE)
 ALVO_TAREFA = re.compile(
     r"\b(arquivos?|pastas?|scripts?|document\w+|desktop|[aá]rea de trabalho|"
     r"onedrive|computador|diret[oó]rio|site|navegador|internet|p[aá]gina|"
