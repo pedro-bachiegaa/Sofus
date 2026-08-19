@@ -55,12 +55,12 @@ def mobile() -> FileResponse:
 
 
 @app.get("/api/history")
-def history() -> list[dict]:
+def history(_: None = Depends(require_auth)) -> list[dict]:
     return get_all_messages()
 
 
 @app.get("/api/stats")
-def stats() -> dict:
+def stats(_: None = Depends(require_auth)) -> dict:
     return {
         "model": OLLAMA_MODEL,
         "model_online": is_model_online(),
@@ -71,7 +71,7 @@ def stats() -> dict:
 
 
 @app.post("/api/chat")
-def chat(request: ChatRequest) -> StreamingResponse:
+def chat(request: ChatRequest, _: None = Depends(require_auth)) -> StreamingResponse:
     def event_stream():
         for kind, value in stream_reply(request.message):
             if kind == "text":
@@ -85,7 +85,7 @@ def chat(request: ChatRequest) -> StreamingResponse:
 
 
 @app.post("/api/remember")
-def remember(request: RememberRequest) -> dict:
+def remember(request: RememberRequest, _: None = Depends(require_auth)) -> dict:
     """LLM-free path for "lembre que X" — the frontend already extracted the
     fact deterministically (static/instantIntents.js), so this just writes
     it, without waiting on Ollama to decide the same obvious thing. Still
@@ -98,7 +98,7 @@ def remember(request: RememberRequest) -> dict:
 
 
 @app.post("/api/tts")
-async def tts(request: TtsRequest) -> Response:
+async def tts(request: TtsRequest, _: None = Depends(require_auth)) -> Response:
     audio = await synthesize_speech(request.text, rate=request.rate)
     return Response(content=audio, media_type="audio/mpeg")
 

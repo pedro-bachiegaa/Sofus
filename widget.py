@@ -13,6 +13,7 @@
 #  automaticamente qual módulo usar.
 # ============================================================
 
+import json
 import os
 import re
 import socket
@@ -124,7 +125,10 @@ IDENTITY_PROMPT_WIDGET = (
     "Você é Sofos, o agente pessoal do Pedro. Responda sempre em português "
     "do Brasil, de forma direta e natural. Trate os fatos listados em "
     "'Coisas que você aprendeu' como verdadeiros, a menos que o usuário os "
-    "corrija."
+    "corrija. Sempre que usar um desses fatos na resposta, diga de onde "
+    "veio (o arquivo, marcado como [Fonte: ...], e a data ao lado do fato) "
+    "— isso é importante pro Pedro conseguir conferir a origem da "
+    "informação."
 )
 
 
@@ -143,17 +147,23 @@ def _bloco_data_hora() -> str:
 def _bloco_aprendizados() -> str:
     """Lê tudo que já foi documentado em aprendizados/*.md — é isso que dá
     ao chat normal acesso ao que 'aprende que X' guardou (escrever o .md
-    sozinho não bastava: o chat nunca lia de volta)."""
+    sozinho não bastava: o chat nunca lia de volta). Cada bloco vem
+    marcado com o caminho real do arquivo, pra o Sofos poder dizer de onde
+    tirou a informação quando o Pedro perguntar."""
     if not APRENDIZADOS_DIR.is_dir():
         return "Você ainda não aprendeu nada específico sobre o usuário."
-    partes = [
-        arq.read_text(encoding="utf-8", errors="replace").strip()
-        for arq in sorted(APRENDIZADOS_DIR.glob("*.md"))
-    ]
-    partes = [p for p in partes if p]
+    partes = []
+    for arq in sorted(APRENDIZADOS_DIR.glob("*.md")):
+        conteudo = arq.read_text(encoding="utf-8", errors="replace").strip()
+        if conteudo:
+            partes.append(f"[Fonte: aprendizados/{arq.name}, no disco local do Pedro]\n{conteudo}")
     if not partes:
         return "Você ainda não aprendeu nada específico sobre o usuário."
-    return "Coisas que você aprendeu sobre o usuário:\n\n" + "\n\n---\n\n".join(partes)
+    return (
+        "Coisas que você aprendeu sobre o usuário (cada bloco tem a fonte "
+        "entre colchetes — cite o arquivo e a data ao usar essa informação):"
+        "\n\n" + "\n\n---\n\n".join(partes)
+    )
 
 
 def comitar_aprendizado(caminho_relativo: str) -> str:
@@ -187,6 +197,12 @@ def comitar_aprendizado(caminho_relativo: str) -> str:
 SALA_FUTURO_BAT = SOFOS_FILES_ROOT / "Área de Trabalho" / "sala-futuro-alerta" / "INICIAR.bat"
 SALA_FUTURO_URL = "http://127.0.0.1:5000"
 SALA_FUTURO_PORTA = 5000
+# app.py grava aqui o resultado real de cada verificação (quantas
+# atividades processou, ou nenhuma pendente) — sem isso o Sofos só sabia
+# que tinha clicado no botão, não o que aconteceu depois, dentro do
+# navegador.
+ULTIMA_VERIFICACAO_PATH = SOFOS_FILES_ROOT / "Área de Trabalho" / "sala-futuro-alerta" / "ultima_verificacao.json"
+TIMEOUT_VERIFICACAO_SEGUNDOS = 300
 
 
 def _porta_aberta(host: str, porta: int) -> bool:
@@ -233,7 +249,32 @@ def _montar_url_sala_futuro(nome: str, verificar: bool) -> str:
     return f"{SALA_FUTURO_URL}/?{'&'.join(params)}" if params else SALA_FUTURO_URL
 
 
+def _esperar_resultado_verificacao(desde: float) -> str:
+    """Espera app.py terminar de processar e gravar o resultado real — o
+    processamento (login + Playwright) pode levar minutos, então isso
+    bloqueia a thread de fundo até um resultado novo aparecer ou estourar
+    o timeout."""
+    limite = time.time() + TIMEOUT_VERIFICACAO_SEGUNDOS
+    while time.time() < limite:
+        if ULTIMA_VERIFICACAO_PATH.exists():
+            try:
+                status = json.loads(ULTIMA_VERIFICACAO_PATH.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                status = None
+            if status and status.get("quando", 0) > desde:
+                if not status.get("sucesso"):
+                    return f"Deu erro ao processar: {status.get('mensagem', 'motivo desconhecido')}."
+                atividades = status.get("atividades") or []
+                if not atividades:
+                    return "Verifiquei — não tinha nenhuma atividade pendente."
+                lista = ", ".join(atividades)
+                return f"Verifiquei e processei {len(atividades)} atividade(s): {lista}."
+        time.sleep(2)
+    return "Cliquei em Verificar Expansão, mas não vi o resultado terminar a tempo — confere direto na página."
+
+
 def open_sala_futuro(nome: str = "", verificar: bool = False) -> str:
+    desde = time.time()
     ja_estava_rodando = _porta_aberta("127.0.0.1", SALA_FUTURO_PORTA)
     url = _montar_url_sala_futuro(nome, verificar)
 
@@ -265,12 +306,16 @@ def open_sala_futuro(nome: str = "", verificar: bool = False) -> str:
                 break
         if not subiu:
             return "Iniciei o Sala do Futuro, mas o servidor não respondeu a tempo."
+        if verificar:
+            return f"{mensagem_ok} {_esperar_resultado_verificacao(desde)}"
         return mensagem_ok
 
     try:
         webbrowser.open(url)
     except Exception as exc:
         return f"Servidor já estava rodando, mas não consegui abrir o navegador: {exc}"
+    if verificar:
+        return f"{mensagem_ok} {_esperar_resultado_verificacao(desde)}"
     return mensagem_ok
 
 
