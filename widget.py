@@ -14,16 +14,40 @@
 # ============================================================
 
 import os
+import re
+import socket
+import subprocess
 import threading
+import time
 import tkinter as tk
-from tkinter import scrolledtext
+import unicodedata
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+from tkinter import messagebox, scrolledtext
 
 import ollama
+import win32api
+import win32event
+import winerror
 from dotenv import load_dotenv
 
 import vision
 import clique
 import agente
+from config import SOFOS_FILES_ROOT
+from files import (
+    LIST_FILES_TOOL,
+    OPEN_PATH_TOOL,
+    OPEN_URL_TOOL,
+    READ_FILE_TOOL,
+    RUN_SCRIPT_TOOL,
+    list_files,
+    open_path,
+    open_url,
+    read_file,
+    run_script,
+)
 
 load_dotenv()
 
@@ -31,9 +55,379 @@ load_dotenv()
 
 OLLAMA_HOST  = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 MODELO_TEXTO = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+# Modelo pequeno/rápido usado só para decidir qual ferramenta de tarefa
+# chamar (arquivo/script/site) — não precisa do peso do modelo de conversa.
+MODELO_TAREFAS = os.getenv("OLLAMA_FILE_PLANNING_MODEL", "llama3.2:3b")
 
 # Voz ativada por padrão? Pode desligar pra resposta só em texto
 VOZ_ATIVADA = os.getenv("SOFOS_VOZ", "true").lower() == "true"
+
+# ── Aprendizado (documenta fatos como .md no repo do Sofos) ─
+# "aprende que X" escreve um arquivo novo em aprendizados/ — nunca dá git
+# add/commit sozinho (regra de segurança), fica pro Pedro revisar e comitar
+# quando quiser. Bypassa o modelo por completo: é regex determinística, sem
+# chance de o modelo inventar o fato ou o nome do arquivo.
+APRENDIZADOS_DIR = Path(__file__).resolve().parent / "aprendizados"
+_APRENDER_PATTERN = re.compile(r"\b(?:aprend\w*|document\w*|anot\w*)\s+que\s+(.+)", re.IGNORECASE)
+
+
+def _extrair_aprendizado(texto: str) -> str:
+    m = _APRENDER_PATTERN.search(texto)
+    return m.group(1).strip().rstrip(".") if m else ""
+
+
+def _slugify(texto: str, max_len: int = 50) -> str:
+    texto = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii")
+    texto = re.sub(r"[^a-zA-Z0-9]+", "-", texto).strip("-").lower()
+    return texto[:max_len].strip("-") or "aprendizado"
+
+
+def documentar_aprendizado(fato: str) -> str:
+    """Escreve o .md e retorna o caminho relativo (ex: 'aprendizados/x.md'),
+    ou string vazia se não havia fato nenhum pra documentar."""
+    fato = fato.strip().rstrip(".")
+    if not fato:
+        return ""
+
+    APRENDIZADOS_DIR.mkdir(exist_ok=True)
+    agora = datetime.now()
+    nome_arquivo = f"{agora.strftime('%Y-%m-%d')}-{_slugify(fato)}.md"
+    caminho = APRENDIZADOS_DIR / nome_arquivo
+
+    conteudo = f"# {fato}\n\nAprendido em {agora.strftime('%d/%m/%Y %H:%M')}.\n"
+    caminho.write_text(conteudo, encoding="utf-8")
+    return f"aprendizados/{nome_arquivo}"
+
+
+IDENTITY_PROMPT_WIDGET = (
+    "Você é Sofos, o agente pessoal do Pedro. Responda sempre em português "
+    "do Brasil, de forma direta e natural. Trate os fatos listados em "
+    "'Coisas que você aprendeu' como verdadeiros, a menos que o usuário os "
+    "corrija."
+)
+
+
+_DIAS_SEMANA = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
+
+
+def _bloco_data_hora() -> str:
+    """O modelo não tem relógio nenhum — sem isso ele confunde "hoje" com
+    qualquer data que apareça nos aprendizados (ex: achava que hoje era
+    aniversário do Pedro porque só via a data de nascimento no contexto)."""
+    agora = datetime.now()
+    dia_semana = _DIAS_SEMANA[agora.weekday()]
+    return f"Hoje é {agora.strftime('%d/%m/%Y')} ({dia_semana}), agora são {agora.strftime('%H:%M')}."
+
+
+def _bloco_aprendizados() -> str:
+    """Lê tudo que já foi documentado em aprendizados/*.md — é isso que dá
+    ao chat normal acesso ao que 'aprende que X' guardou (escrever o .md
+    sozinho não bastava: o chat nunca lia de volta)."""
+    if not APRENDIZADOS_DIR.is_dir():
+        return "Você ainda não aprendeu nada específico sobre o usuário."
+    partes = [
+        arq.read_text(encoding="utf-8", errors="replace").strip()
+        for arq in sorted(APRENDIZADOS_DIR.glob("*.md"))
+    ]
+    partes = [p for p in partes if p]
+    if not partes:
+        return "Você ainda não aprendeu nada específico sobre o usuário."
+    return "Coisas que você aprendeu sobre o usuário:\n\n" + "\n\n---\n\n".join(partes)
+
+
+def comitar_aprendizado(caminho_relativo: str) -> str:
+    """git add + commit do arquivo — NUNCA dá push sozinho, isso fica
+    sempre manual (ação visível pra fora, pede confirmação separada)."""
+    base = Path(__file__).resolve().parent
+    try:
+        subprocess.run(["git", "add", caminho_relativo], cwd=base, check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["git", "commit", "-m", f"Documenta aprendizado: {caminho_relativo}"],
+            cwd=base, check=True, capture_output=True, text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        saida = ((exc.stdout or "") + (exc.stderr or "")).strip()
+        return f"Não consegui comitar: {saida[:300]}"
+    return f"Comitei {caminho_relativo}. Ainda não dei push — isso só faço se você pedir separado."
+
+
+# ── Tarefas (arquivos, scripts, navegador) ─────────────────
+# Mesmo padrão determinístico usado no llm_client.py: nunca confiar no
+# modelo pequeno pra decidir sozinho se deve chamar uma ferramenta — só
+# oferece as ferramentas de tarefa quando um pré-filtro (verbo + alvo)
+# já indica que é esse tipo de pedido.
+
+# ── Sala do Futuro (projeto separado, servidor Flask local) ─
+# "Expansão (Noturno)" não é um script isolado — é uma rota dentro do
+# app.py desse projeto, acionada por um botão na página web depois que o
+# servidor (INICIAR.bat) já está de pé. Por segurança, o Sofos só garante
+# que o servidor está rodando e abre a página — quem clica no botão de
+# processar é o Pedro, não a automação sozinha.
+SALA_FUTURO_BAT = SOFOS_FILES_ROOT / "Área de Trabalho" / "sala-futuro-alerta" / "INICIAR.bat"
+SALA_FUTURO_URL = "http://127.0.0.1:5000"
+SALA_FUTURO_PORTA = 5000
+
+
+def _porta_aberta(host: str, porta: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        return s.connect_ex((host, porta)) == 0
+
+
+OPEN_SALA_FUTURO_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "open_sala_futuro",
+        "description": (
+            "Abre o site do Sala do Futuro (checador de atividades / Expansão "
+            "Noturno) no navegador, iniciando o servidor local primeiro se ele "
+            "ainda não estiver rodando. Use quando o usuário pedir para "
+            "'abrir'/'rodar' o Sala do Futuro, a Expansão (Noturno), ou o "
+            "checador de atividades — não existe um script separado pra isso."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nome": {
+                    "type": "string",
+                    "description": "Nome da pessoa cujo login usar (opcional), ex: 'Pedro', 'Bia'.",
+                },
+                "verificar": {
+                    "type": "boolean",
+                    "description": "Se true, além de abrir e preencher, já clica em 'Verificar Expansão' sozinho.",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
+
+def _montar_url_sala_futuro(nome: str, verificar: bool) -> str:
+    params = []
+    if nome:
+        params.append(f"login={nome}")
+    if verificar:
+        params.append("auto=1")
+    return f"{SALA_FUTURO_URL}/?{'&'.join(params)}" if params else SALA_FUTURO_URL
+
+
+def open_sala_futuro(nome: str = "", verificar: bool = False) -> str:
+    ja_estava_rodando = _porta_aberta("127.0.0.1", SALA_FUTURO_PORTA)
+    url = _montar_url_sala_futuro(nome, verificar)
+
+    if verificar and nome:
+        mensagem_ok = f"Abri o Sala do Futuro com o login de {nome} e cliquei em Verificar Expansão."
+    elif nome:
+        mensagem_ok = f"Abri o Sala do Futuro com o login de {nome} — confere os campos."
+    else:
+        mensagem_ok = "Abri o Sala do Futuro — clica no botão de Expansão Noturno pra processar."
+
+    if not ja_estava_rodando:
+        if not SALA_FUTURO_BAT.exists():
+            return f"Não encontrei o INICIAR.bat em {SALA_FUTURO_BAT}."
+        if nome or verificar:
+            # app.py abre o navegador sozinho ~1s depois de subir (fix de uma
+            # sessão anterior) — passamos login/auto por variável de ambiente
+            # pra ele já abrir com a URL certa, em vez de abrirmos de novo
+            # aqui (duplicaria a aba, mesmo bug já corrigido antes).
+            if nome:
+                os.environ["SOFOS_LOGIN_PADRAO"] = nome
+            if verificar:
+                os.environ["SOFOS_LOGIN_AUTO"] = "1"
+        os.startfile(SALA_FUTURO_BAT)
+        subiu = False
+        for _ in range(20):
+            time.sleep(1)
+            if _porta_aberta("127.0.0.1", SALA_FUTURO_PORTA):
+                subiu = True
+                break
+        if not subiu:
+            return "Iniciei o Sala do Futuro, mas o servidor não respondeu a tempo."
+        return mensagem_ok
+
+    try:
+        webbrowser.open(url)
+    except Exception as exc:
+        return f"Servidor já estava rodando, mas não consegui abrir o navegador: {exc}"
+    return mensagem_ok
+
+
+# Login de cada pessoa pro Sala do Futuro (RA/Dígito/Senha), um .txt por
+# pessoa dentro de logins/ — ex: logins/Pedro.txt, logins/Bia.txt. O Sofos
+# só LÊ e MOSTRA na tela (além de pré-preencher a página, ver app.py desse
+# projeto) — não digita nada sozinho via clique na tela (mais confiável,
+# sem risco de digitar na janela errada se o foco não estiver no navegador).
+# ATENÇÃO: fica em texto puro, sem criptografia — troca que o Pedro
+# escolheu (simplicidade em vez de segurança extra), registrado aqui pra
+# não ser um detalhe escondido.
+LOGINS_DIR = SOFOS_FILES_ROOT / "Área de Trabalho" / "sala-futuro-alerta" / "logins"
+# "login" sozinho (sem nome) é um atalho genérico pro dono do PC — os nomes
+# de verdade vêm dinamicamente dos arquivos em logins/, então adicionar
+# gente nova não pede mexer em código, só criar o .txt.
+_LOGIN_GENERICO_PATTERN = re.compile(r"\blogin\b", re.IGNORECASE)
+
+# Apelidos/variações que o Whisper já confundiu na prática pra cada nome —
+# nome próprio é sempre frágil no reconhecimento de voz. Cada entrada aqui é
+# uma transcrição errada real observada, apontando pro arquivo certo. Pra
+# adicionar mais uma variação, só incluir uma linha nova.
+_APELIDOS_PESSOA = {
+    "tiago": "Thiago",   # "Thiago" costuma sair sem H (H é mudo em português)
+    "kaue": "Caue",
+    "kawe": "Caue",
+    "kawai": "Caue",
+    "cauê": "Caue",
+    "preto": "Pedro",    # confundido com "Pedro" nos testes anteriores
+}
+
+
+def _pessoas_disponiveis() -> list[str]:
+    if not LOGINS_DIR.is_dir():
+        return []
+    return [p.stem for p in LOGINS_DIR.glob("*.txt")]
+
+
+def _extrair_pessoa(texto: str) -> str:
+    """Acha, no texto, o nome de alguém que tem um .txt em logins/ — testa o
+    nome real primeiro, depois os apelidos/variações conhecidas do Whisper
+    (_APELIDOS_PESSOA), e por fim o atalho genérico "login" pro Pedro."""
+    texto_lower = texto.lower()
+    pessoas = _pessoas_disponiveis()
+    for pessoa in pessoas:
+        if re.search(rf"\b{re.escape(pessoa.lower())}\b", texto_lower):
+            return pessoa
+    for apelido, pessoa in _APELIDOS_PESSOA.items():
+        if re.search(rf"\b{re.escape(apelido)}\b", texto_lower) and pessoa in pessoas:
+            return pessoa
+    if _LOGIN_GENERICO_PATTERN.search(texto) and "Pedro" in pessoas:
+        return "Pedro"
+    return ""
+
+
+def ler_login(nome: str) -> str:
+    caminho = LOGINS_DIR / f"{nome}.txt"
+    if not caminho.exists():
+        return f"Não encontrei login de {nome} em {LOGINS_DIR}."
+    conteudo = caminho.read_text(encoding="utf-8", errors="replace").strip()
+    if not conteudo:
+        return f"{caminho.name} está vazio — preenche RA/Dígito/Senha nele primeiro."
+    return conteudo
+
+
+# Atalho determinístico: "expansão"/"sala do futuro" SEMPRE significa
+# open_sala_futuro — testado na prática e o modelo pequeno não segue essa
+# regra de forma confiável quando tem que escolher entre várias ferramentas
+# (inventa uma URL tipo "expansao.org" em vez de chamar a ferramenta certa).
+# Então nem oferece a escolha pra esse caso: pula o modelo inteiro.
+_SALA_FUTURO_PATTERN = re.compile(
+    r"\b(expans[aã]o|sala([ -]do[ -]futuro)?)\b", re.IGNORECASE
+)
+
+# "rodar script" genérico (sem nome de arquivo) também aponta pro Sala do
+# Futuro enquanto for o único script real do Pedro — quando ele tiver mais
+# de um, isso deixa de ser seguro e precisa virar uma pergunta (qual
+# script?) em vez de um atalho fixo.
+_SCRIPT_GENERICO_PATTERN = re.compile(
+    r"\b(rod\w+|execut\w+|inici\w+)\s+(o\s+|meu\s+)?scripts?\b", re.IGNORECASE
+)
+_TEM_NOME_DE_ARQUIVO = re.compile(r"\.\w{2,4}\b")
+
+
+def _eh_script_generico(texto: str) -> bool:
+    return bool(_SCRIPT_GENERICO_PATTERN.search(texto) and not _TEM_NOME_DE_ARQUIVO.search(texto))
+
+TASK_TOOLS = [LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL, OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL]
+TASK_TOOLS_BY_NAME = {
+    "list_files": list_files,
+    "read_file": read_file,
+    "open_path": open_path,
+    "run_script": run_script,
+    "open_url": open_url,
+    "open_sala_futuro": open_sala_futuro,
+}
+MAX_TASK_ITERATIONS = 3
+
+_VERBO_TAREFA = re.compile(
+    r"\b(abr[ae]|abrir|list\w+|mostr\w+|leia|ler|conte[uú]do|rod[ae]|rodar|"
+    r"execut\w+|inici\w+|acess\w+|pesquis\w+|busc\w+|procur\w+|verific\w+)\b",
+    re.IGNORECASE,
+)
+_VERIFICAR_PATTERN = re.compile(r"\bverific\w+\b", re.IGNORECASE)
+_ALVO_TAREFA = re.compile(
+    r"\b(arquivos?|pastas?|scripts?|document\w+|desktop|[aá]rea de trabalho|"
+    r"onedrive|computador|diret[oó]rio|site|navegador|internet|p[aá]gina|"
+    r"google|youtube|gmail|github|link|expans[aã]o|sala|"
+    r"atividades?)\b",
+    re.IGNORECASE,
+)
+
+
+def _eh_pedido_de_tarefa(texto: str) -> bool:
+    """Pré-filtro barato: só considera 'tarefa' se tiver um verbo de ação E
+    um alvo (arquivo/pasta/script/site) — evita disparar em conversa normal."""
+    return bool(_VERBO_TAREFA.search(texto) and _ALVO_TAREFA.search(texto))
+
+
+TAREFA_SYSTEM = """Você é Sofos. Pedro pediu algo envolvendo arquivos, pastas,
+scripts, um site ou o Sala do Futuro — você tem ferramentas REAIS para isso:
+list_files, read_file, open_path, run_script, open_url, open_sala_futuro.
+Chame a ferramenta certa agora, com os argumentos corretos. "Expansão",
+"Expansão Noturno" e "Sala do Futuro" sempre significam open_sala_futuro —
+não existe um script separado com esse nome, não tente list_files ou
+run_script para isso. Nunca invente nomes de arquivo ou conteúdo — se não
+souber o caminho exato de um arquivo, use list_files primeiro para descobrir
+o que existe de verdade."""
+
+
+def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[str]:
+    """Roda o planejamento com o modelo rápido, executa as ferramentas reais
+    chamadas e retorna a lista de resultados ('ferramenta(args): resultado').
+    Lista vazia se o modelo não chamou nenhuma ferramenta."""
+    if _SALA_FUTURO_PATTERN.search(texto) or _eh_script_generico(texto):
+        pessoa = _extrair_pessoa(texto)
+        verificar = bool(_VERIFICAR_PATTERN.search(texto))
+        status_cb("Executando open_sala_futuro...")
+        resultado = open_sala_futuro(pessoa, verificar)
+        if pessoa:
+            status_cb("Lendo login...")
+            resultado += "\n\n" + ler_login(pessoa)
+        return [f"open_sala_futuro({{}}):\n{resultado}"]
+
+    mensagens = [
+        {"role": "system", "content": TAREFA_SYSTEM},
+        {"role": "user", "content": texto},
+    ]
+    resultados: list[str] = []
+    for _ in range(MAX_TASK_ITERATIONS):
+        resposta = cliente.chat(
+            model=MODELO_TAREFAS,
+            messages=mensagens,
+            tools=TASK_TOOLS,
+            stream=False,
+            keep_alive="30m",
+            options={"num_thread": 12},
+        )
+        chamadas = resposta.message.tool_calls
+        if not chamadas:
+            break
+        mensagens.append(
+            {"role": "assistant", "content": resposta.message.content or "", "tool_calls": chamadas}
+        )
+        viu_list_files = False
+        for chamada in chamadas:
+            nome = chamada.function.name
+            args = chamada.function.arguments
+            status_cb(f"Executando {nome}...")
+            handler = TASK_TOOLS_BY_NAME.get(nome)
+            resultado = handler(**args) if handler else f"Ferramenta desconhecida: {nome}"
+            resultados.append(f"{nome}({args}):\n{resultado}")
+            mensagens.append({"role": "tool", "tool_name": nome, "content": resultado})
+            viu_list_files = viu_list_files or nome == "list_files"
+        # Só um list_files (descoberta) justifica outra rodada — as demais
+        # ferramentas já são a resposta final, sem chamada de acompanhamento.
+        if not viu_list_files:
+            break
+    return resultados
 
 # ── Cores e fontes ─────────────────────────────────────────
 
@@ -64,6 +458,7 @@ class JanelaFlutuante:
         self.raiz = raiz
         self._codigo_pendente = None   # código gerado aguardando confirmação
         self._arquivo_pendente = None  # arquivo que será modificado
+        self._commit_pendente = None   # caminho relativo (aprendizados/x.md) aguardando confirmação de commit
         self._x_inicio = 0
         self._y_inicio = 0
         self._configurar_janela()
@@ -233,9 +628,11 @@ class JanelaFlutuante:
         qual módulo usar:
 
         1. Se for confirmação de código pendente → aplica a modificação
-        2. Se for comando de clique → clique.clicar_em()
-        3. Se for pedido de modificação de código → agente.gerar_modificacao()
-        4. Caso contrário → Ollama (resposta de texto/voz)
+        2. Se for pedido de aprendizado ("aprende que X") → documenta em .md
+        3. Se for pedido de tarefa (arquivo/script/site) → ferramentas reais
+        4. Se for comando de clique → clique.clicar_em()
+        5. Se for pedido de modificação de código → agente.gerar_modificacao()
+        6. Caso contrário → Ollama (resposta de texto/voz)
         """
         if not texto or texto == "Digite ou fale um comando...":
             return
@@ -260,7 +657,43 @@ class JanelaFlutuante:
                 self._atualizar_status("Pronto.")
                 return
 
-        # ── Caso 2: Comando de clique ──────────────────────
+        # ── Caso 1b: Confirmação de commit pendente ────────
+        if self._commit_pendente:
+            texto_lower = texto.lower().strip()
+
+            if texto_lower in ["sim", "s", "yes", "y", "confirma", "comita", "ok"]:
+                threading.Thread(target=self._comitar_pendente, daemon=True).start()
+                return
+
+            if texto_lower in ["não", "nao", "n", "no", "cancela", "cancelar"]:
+                self._commit_pendente = None
+                self._mostrar("aviso", "Sofos: Ok, não comitei.\n\n")
+                self._atualizar_status("Pronto.")
+                return
+
+        # ── Caso 2: Aprendizado ("aprende que X") ──────────
+        fato = _extrair_aprendizado(texto)
+        if fato:
+            threading.Thread(
+                target=self._executar_aprendizado,
+                args=(fato,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 3: Tarefa (arquivo, script, navegador) ────
+        # Checado ANTES do clique: "abre X" também bate no detector de
+        # clique (clique.py), mas um alvo conhecido (arquivo/site/Sala do
+        # Futuro) é sempre tarefa real, nunca um elemento pra clicar na tela.
+        if _eh_pedido_de_tarefa(texto):
+            threading.Thread(
+                target=self._executar_tarefa,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 4: Comando de clique ──────────────────────
         alvo_clique = clique.detectar_comando_clique(texto)
         if alvo_clique:
             threading.Thread(
@@ -270,7 +703,7 @@ class JanelaFlutuante:
             ).start()
             return
 
-        # ── Caso 3: Modificação de código ─────────────────
+        # ── Caso 5: Modificação de código ─────────────────
         eh_mod, instrucao, arquivo = agente.detectar_comando_modificacao(texto)
         if eh_mod:
             threading.Thread(
@@ -280,7 +713,7 @@ class JanelaFlutuante:
             ).start()
             return
 
-        # ── Caso 4: Pergunta normal para o Ollama ─────────
+        # ── Caso 6: Pergunta normal para o Ollama ─────────
         threading.Thread(
             target=self._chamar_ollama_texto,
             args=(texto,),
@@ -345,6 +778,26 @@ class JanelaFlutuante:
         Versão interna do processador de texto — não desabilita botões
         (pois já foram desabilitados pelo fluxo de voz).
         """
+        if self._commit_pendente:
+            texto_lower = texto.lower().strip()
+            if texto_lower in ["sim", "s", "yes", "y", "confirma", "comita", "ok"]:
+                self._comitar_pendente()
+                return
+            if texto_lower in ["não", "nao", "n", "no", "cancela", "cancelar"]:
+                self._commit_pendente = None
+                self._mostrar("aviso", "Sofos: Ok, não comitei.\n\n")
+                self._atualizar_status("Pronto.")
+                return
+
+        fato = _extrair_aprendizado(texto)
+        if fato:
+            self._executar_aprendizado(fato)
+            return
+
+        if _eh_pedido_de_tarefa(texto):
+            self._executar_tarefa(texto)
+            return
+
         alvo_clique = clique.detectar_comando_clique(texto)
         if alvo_clique:
             self._executar_clique(alvo_clique)
@@ -364,9 +817,13 @@ class JanelaFlutuante:
 
         try:
             cliente = ollama.Client(host=OLLAMA_HOST)
+            mensagens = [
+                {"role": "system", "content": f"{IDENTITY_PROMPT_WIDGET}\n\n{_bloco_data_hora()}\n\n{_bloco_aprendizados()}"},
+                {"role": "user", "content": pergunta},
+            ]
             resposta = cliente.chat(
                 model=MODELO_TEXTO,
-                messages=[{"role": "user", "content": pergunta}],
+                messages=mensagens,
             )
             texto = resposta["message"]["content"]
             self._mostrar("normal", f"Sofos: {texto}\n\n")
@@ -440,6 +897,84 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao clicar: {e}\n\n")
             self._atualizar_status("Erro no clique.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_aprendizado(self, fato: str):
+        """Escreve o fato como .md em aprendizados/ — sem chamar nenhum
+        modelo (regex determinística), sem risco de o fato sair distorcido.
+        Depois pergunta se já pode comitar (nunca comita sem confirmar)."""
+        self._atualizar_status("Documentando...")
+        self._desabilitar_botoes()
+        try:
+            caminho_relativo = documentar_aprendizado(fato)
+            if not caminho_relativo:
+                resultado = "Não entendi o que devo aprender — pode repetir?"
+                self._mostrar("aviso", f"Sofos: {resultado}\n\n")
+            else:
+                self._commit_pendente = caminho_relativo
+                resultado = f"Documentei isso em {caminho_relativo}. Quer que eu já comite? (sim/não)"
+                self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao documentar: {e}\n\n")
+            self._atualizar_status("Erro ao documentar.")
+        finally:
+            self._habilitar_botoes()
+
+    def _comitar_pendente(self):
+        caminho_relativo = self._commit_pendente
+        self._commit_pendente = None
+        self._atualizar_status("Comitando...")
+        self._desabilitar_botoes()
+        try:
+            resultado = comitar_aprendizado(caminho_relativo)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao comitar: {e}\n\n")
+            self._atualizar_status("Erro ao comitar.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_tarefa(self, texto: str):
+        """Resolve um pedido de arquivo/script/site com o modelo rápido e
+        mostra o resultado direto — sem passar pelo modelo grande de novo,
+        pra manter a resposta rápida (o resultado da ferramenta já é a
+        resposta, não precisa de narração extra)."""
+        self._atualizar_status("Executando tarefa...")
+        self._desabilitar_botoes()
+
+        def status_e_conversa(msg: str):
+            self._atualizar_status(msg)
+            self._mostrar("sistema", f"  → {msg}\n")
+
+        try:
+            cliente = ollama.Client(host=OLLAMA_HOST)
+            resultados = _resolver_tarefa(texto, cliente, status_e_conversa)
+
+            if resultados:
+                partes = [r.split(":\n", 1)[1] if ":\n" in r else r for r in resultados]
+                texto_final = "\n\n".join(partes)
+                self._mostrar("sucesso", f"Sofos: {texto_final}\n\n")
+                self._atualizar_status("Pronto.")
+                if VOZ_ATIVADA:
+                    import voz
+                    voz.falar(texto_final)
+            else:
+                aviso = "Não consegui identificar o que fazer — pode ser mais específico?"
+                self._mostrar("aviso", f"Sofos: {aviso}\n\n")
+                self._atualizar_status("Pronto.")
+
+        except Exception as e:
+            self._mostrar("erro", f"Erro na tarefa: {e}\n\n")
+            self._atualizar_status("Erro ao executar tarefa.")
         finally:
             self._habilitar_botoes()
 
@@ -524,8 +1059,27 @@ class JanelaFlutuante:
 
 
 # ── Ponto de entrada ──────────────────────────────────────
+# Mutex do Windows pra impedir duas janelas do widget ao mesmo tempo — foi
+# exatamente isso que causou o "abriu duas vezes" (duas instâncias
+# reagindo ao mesmo comando, cada uma abrindo o navegador). O handle
+# precisa ficar vivo até o processo terminar, então fica como variável de
+# módulo em vez de local — se sair de escopo, o Python libera o mutex.
+_MUTEX_NAME = "SofosWidgetSingleInstance"
+_mutex_handle = None
+
+
+def _ja_tem_instancia_rodando() -> bool:
+    global _mutex_handle
+    _mutex_handle = win32event.CreateMutex(None, False, _MUTEX_NAME)
+    return win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS
+
 
 def iniciar():
+    if _ja_tem_instancia_rodando():
+        messagebox.showwarning(
+            "Sofos", "O widget do Sofos já está aberto — não vou abrir uma segunda janela."
+        )
+        return
     raiz = tk.Tk()
     JanelaFlutuante(raiz)
     raiz.mainloop()

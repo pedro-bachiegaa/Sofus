@@ -4,7 +4,7 @@ from typing import Iterator
 
 import ollama
 
-from config import OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
+from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
 from db import get_all_messages, save_message
 from files import (
     LIST_FILES_TOOL,
@@ -199,7 +199,7 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
         made_a_call = False
         for _ in range(MAX_FILE_PLANNING_ITERATIONS):
             planning_response = client.chat(
-                model=OLLAMA_MODEL,
+                model=OLLAMA_FILE_PLANNING_MODEL,
                 messages=planning_messages,
                 tools=FILE_TOOLS,
                 stream=False,

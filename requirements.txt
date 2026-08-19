@@ -24,6 +24,5 @@ Pillow                  # manipulação de imagens (vision.py)
 # ── Clique inteligente na tela ────────────────────────────
 pyautogui               # controle do mouse e teclado (clique.py)
 
-# ── Automação do Sala do Futuro ───────────────────────────
-flask
-playwright
+# ── Widget (janela flutuante) ─────────────────────────────
+pywin32                 # impede duas janelas do widget ao mesmo tempo (widget.py)

@@ -6,9 +6,11 @@ string — run_script only executes a script that already exists on disk, by
 path."""
 
 import os
+import re
 import shlex
 import subprocess
 import sys
+import webbrowser
 from pathlib import Path
 
 from config import SOFOS_FILES_ROOT
@@ -160,6 +162,44 @@ def open_path(path: str) -> str:
     except Exception as exc:
         return f"Não consegui abrir: {exc}"
     return f"Abri {target.name}."
+
+
+OPEN_URL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "open_url",
+        "description": (
+            "Abre um site no navegador padrão. Use quando o usuário pedir para "
+            "'abrir' um site ou serviço online (ex: 'abre o YouTube', 'abre o "
+            "Gmail', 'abre github.com')."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "URL ou domínio a abrir, ex: 'youtube.com' ou 'https://gmail.com'.",
+                }
+            },
+            "required": ["url"],
+        },
+    },
+}
+
+_URL_SCHEME = re.compile(r"^https?://", re.IGNORECASE)
+
+
+def open_url(url: str) -> str:
+    url = url.strip()
+    if not url:
+        return "Nenhuma URL informada."
+    if not _URL_SCHEME.match(url):
+        url = f"https://{url}"
+    try:
+        webbrowser.open(url)
+    except Exception as exc:
+        return f"Não consegui abrir o navegador: {exc}"
+    return f"Abri {url} no navegador."
 
 
 RUN_SCRIPT_TOOL = {

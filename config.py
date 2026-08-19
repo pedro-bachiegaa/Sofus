@@ -8,6 +8,11 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent
 
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+# Smaller/faster model used only for the isolated file-tool planning step
+# (llm_client.py's _resolve_file_request) — that step is pure tool-call
+# selection from a tight, isolated prompt, not open-ended reasoning, so it
+# doesn't need the main conversational model's weight.
+OLLAMA_FILE_PLANNING_MODEL = os.getenv("OLLAMA_FILE_PLANNING_MODEL", "llama3.2:3b")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 DB_PATH = os.getenv("SOFOS_DB_PATH", str(BASE_DIR / "sofos.db"))
 TTS_VOICE = os.getenv("SOFOS_TTS_VOICE", "pt-BR-AntonioNeural")

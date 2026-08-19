@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .env
 sofos.db
+# Repo é público — fatos documentados por "aprende que X" podem conter
+# dados pessoais (já aconteceu: nome, data de nascimento, altura, peso).
+# Fica só local até você decidir manualmente incluir algo específico.
+aprendizados/
