@@ -20,7 +20,6 @@ import subprocess
 import threading
 import time
 import tkinter as tk
-import unicodedata
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -76,27 +75,49 @@ def _extrair_aprendizado(texto: str) -> str:
     return m.group(1).strip().rstrip(".") if m else ""
 
 
-def _slugify(texto: str, max_len: int = 50) -> str:
-    texto = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii")
-    texto = re.sub(r"[^a-zA-Z0-9]+", "-", texto).strip("-").lower()
-    return texto[:max_len].strip("-") or "aprendizado"
+# Tudo que é sobre o Pedro vai pro mesmo arquivo, uma linha por fato, em
+# terceira pessoa ("O Pedro trabalha..."). Esse único agente só tem um
+# usuário mesmo, então "informação relacionada a mim" é sempre sobre ele.
+PEDRO_APRENDIZADOS_PATH = APRENDIZADOS_DIR / "pedro.md"
+
+
+def _reescrever_terceira_pessoa(fato: str) -> str:
+    """Usa o modelo rápido (não o de conversa) só pra reformular a frase em
+    terceira pessoa — regex não dá conta de conjugação verbal em português."""
+    prompt = (
+        "Reescreva esta frase em terceira pessoa, começando com 'O Pedro'. "
+        "Responda só com a frase reescrita, sem aspas e sem explicação:\n\n" + fato
+    )
+    try:
+        cliente = ollama.Client(host=OLLAMA_HOST)
+        resposta = cliente.chat(
+            model=MODELO_TAREFAS,
+            messages=[{"role": "user", "content": prompt}],
+            keep_alive="30m",
+            options={"num_thread": 12},
+        )
+        texto = resposta["message"]["content"].strip().strip('"')
+        return texto or f"O Pedro {fato}"
+    except Exception:
+        return f"O Pedro {fato}"
 
 
 def documentar_aprendizado(fato: str) -> str:
-    """Escreve o .md e retorna o caminho relativo (ex: 'aprendizados/x.md'),
-    ou string vazia se não havia fato nenhum pra documentar."""
+    """Acrescenta uma linha em aprendizados/pedro.md e retorna o caminho
+    relativo, ou string vazia se não havia fato nenhum pra documentar."""
     fato = fato.strip().rstrip(".")
     if not fato:
         return ""
 
-    APRENDIZADOS_DIR.mkdir(exist_ok=True)
-    agora = datetime.now()
-    nome_arquivo = f"{agora.strftime('%Y-%m-%d')}-{_slugify(fato)}.md"
-    caminho = APRENDIZADOS_DIR / nome_arquivo
+    frase = _reescrever_terceira_pessoa(fato)
 
-    conteudo = f"# {fato}\n\nAprendido em {agora.strftime('%d/%m/%Y %H:%M')}.\n"
-    caminho.write_text(conteudo, encoding="utf-8")
-    return f"aprendizados/{nome_arquivo}"
+    APRENDIZADOS_DIR.mkdir(exist_ok=True)
+    arquivo_novo = not PEDRO_APRENDIZADOS_PATH.exists()
+    with open(PEDRO_APRENDIZADOS_PATH, "a", encoding="utf-8") as f:
+        if arquivo_novo:
+            f.write("# Sobre o Pedro\n\n")
+        f.write(f"- {frase} ({datetime.now().strftime('%d/%m/%Y')})\n")
+    return "aprendizados/pedro.md"
 
 
 IDENTITY_PROMPT_WIDGET = (

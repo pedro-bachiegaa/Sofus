@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 .env
 sofos.db
-# Repo é público — fatos documentados por "aprende que X" podem conter
-# dados pessoais (já aconteceu: nome, data de nascimento, altura, peso).
-# Fica só local até você decidir manualmente incluir algo específico.
+# Informação pessoal fica só na máquina — push pro GitHub não é confiável
+# o bastante ainda (bloqueado pelo classificador de permissões), então
+# aprendizados/ não é versionado. Tudo o mais do projeto continua indo.
 aprendizados/
