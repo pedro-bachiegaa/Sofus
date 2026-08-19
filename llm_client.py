@@ -1,5 +1,4 @@
 import json
-import re
 from typing import Iterator
 
 import ollama
@@ -9,10 +8,12 @@ from db import get_all_messages, save_message
 from files import (
     LIST_FILES_TOOL,
     OPEN_PATH_TOOL,
+    OPEN_URL_TOOL,
     READ_FILE_TOOL,
     RUN_SCRIPT_TOOL,
     list_files,
     open_path,
+    open_url,
     read_file,
     run_script,
 )
@@ -25,6 +26,16 @@ from knowledge import (
     search_knowledge,
 )
 from memory import REMEMBER_FACT_TOOL, get_memory_block, remember_fact
+from tarefas import (
+    OPEN_SALA_FUTURO_TOOL,
+    bloco_aprendizados,
+    bloco_data_hora,
+    documentar_aprendizado,
+    eh_pedido_de_tarefa,
+    extrair_aprendizado,
+    open_sala_futuro,
+    resolver_sala_futuro,
+)
 
 client = ollama.Client(host=OLLAMA_HOST)
 
@@ -46,7 +57,9 @@ técnico — evite encher respostas técnicas com conversa de preenchimento.
 Você não é um assistente genérico: é um agente de longo prazo, que vai
 crescendo e aprendendo com o Pedro ao longo do tempo. Você tem memória
 persistente entre conversas — trate os fatos listados em "Coisas que você
-aprendeu" como verdadeiros, a menos que o usuário os corrija.
+aprendeu" como verdadeiros, a menos que o usuário os corrija. Sempre que usar
+um desses fatos na resposta, diga de onde veio (o arquivo, marcado como
+[Fonte: ...]) — isso é importante pro Pedro conseguir conferir a origem.
 
 Você tem acesso a estas ferramentas:
 - learn_from_wikipedia: estuda um artigo da Wikipédia sobre um tópico e guarda
@@ -66,6 +79,10 @@ Você tem acesso a estas ferramentas:
 - run_script: executa um script que já existe (.py, .bat, .cmd, .ps1) dentro
   dessa pasta e devolve a saída. Nunca crie ou edite um script antes de
   rodá-lo — só existe a ferramenta de rodar o que já está lá.
+- open_url: abre um site no navegador padrão.
+- open_sala_futuro: abre (e opcionalmente já verifica) o Sala do Futuro —
+  "Expansão"/"Expansão Noturno"/"Sala do Futuro" sempre significam essa
+  ferramenta, nunca um script separado.
 
 Todas as ferramentas de arquivo (list_files, read_file, open_path, run_script)
 só enxergam a pasta OneDrive de Pedro e tudo dentro dela (isso já cobre
@@ -104,6 +121,8 @@ ALL_TOOLS = [
     READ_FILE_TOOL,
     OPEN_PATH_TOOL,
     RUN_SCRIPT_TOOL,
+    OPEN_URL_TOOL,
+    OPEN_SALA_FUTURO_TOOL,
 ]
 TOOLS_BY_NAME = {
     "remember_fact": remember_fact,
@@ -114,6 +133,8 @@ TOOLS_BY_NAME = {
     "read_file": read_file,
     "open_path": open_path,
     "run_script": run_script,
+    "open_url": open_url,
+    "open_sala_futuro": open_sala_futuro,
 }
 
 # The small local model reliably calls a file tool when it's the ONLY thing
@@ -127,38 +148,38 @@ TOOLS_BY_NAME = {
 # auto-search shortcut: force the real lookup first, then let the model
 # just narrate real results instead of deciding whether to look anything up
 # at all.
-FILE_TOOLS = [LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL]
-FILE_TOOLS_BY_NAME = {"list_files": list_files, "read_file": read_file, "open_path": open_path, "run_script": run_script}
+FILE_TOOLS = [LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL, OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL]
+FILE_TOOLS_BY_NAME = {
+    "list_files": list_files,
+    "read_file": read_file,
+    "open_path": open_path,
+    "run_script": run_script,
+    "open_url": open_url,
+    "open_sala_futuro": open_sala_futuro,
+}
 MAX_FILE_PLANNING_ITERATIONS = 3
 
 FILE_PLANNING_SYSTEM = f"""Você é Sofos. Pedro pediu algo envolvendo arquivos,
-pastas ou scripts no computador dele. Você tem ferramentas REAIS para isso —
-list_files, read_file, open_path, run_script — que enxergam a pasta
-{SOFOS_FILES_ROOT} e tudo dentro dela (isso cobre Documentos, Área de
-Trabalho, etc). Use caminhos relativos a essa pasta.
+pastas, scripts, um site ou o Sala do Futuro. Você tem ferramentas REAIS
+para isso — list_files, read_file, open_path, run_script, open_url,
+open_sala_futuro. list_files/read_file/open_path/run_script enxergam a
+pasta {SOFOS_FILES_ROOT} e tudo dentro dela (isso cobre Documentos, Área de
+Trabalho, etc) — use caminhos relativos a essa pasta. "Expansão", "Expansão
+Noturno" e "Sala do Futuro" sempre significam open_sala_futuro — não existe
+um script separado com esse nome, não tente list_files ou run_script para
+isso.
 
 Chame a ferramenta certa agora. Nunca invente nomes de arquivo, pastas ou
 conteúdo — se não souber o caminho exato, comece chamando list_files na
 pasta mais provável para descobrir o que existe de verdade antes de
 responder."""
 
-_FILE_VERB_PATTERN = re.compile(
-    r"\b(listar?|mostr\w+|leia|ler|conte[uú]do|abr[ae]|abrir|rod[ae]|rodar|execut\w+|"
-    r"inici\w+|acess\w+)\b",
-    re.IGNORECASE,
-)
-_FILE_NOUN_PATTERN = re.compile(
-    r"\b(arquivos?|pastas?|scripts?|document\w+|desktop|[aá]rea de trabalho|"
-    r"onedrive|computador|diret[oó]rio)\b",
-    re.IGNORECASE,
-)
-
-
-def _looks_like_file_request(message: str) -> bool:
-    """Deterministic pre-check, same philosophy as the old auto-search
-    trigger: cheap enough to run on every message, precise enough (verb AND
-    a file-ish noun both present) that normal conversation doesn't trip it."""
-    return bool(_FILE_VERB_PATTERN.search(message) and _FILE_NOUN_PATTERN.search(message))
+# Detecção (verbo + alvo) e as próprias ferramentas de Sala do
+# Futuro/aprendizado vêm de tarefas.py — mesmo módulo que o widget.py usa,
+# pra não duplicar regex (e os bugs que já apareceram nelas) nas duas
+# interfaces. eh_pedido_de_tarefa já cobre arquivo/pasta/script E
+# site/Sala do Futuro num pré-filtro só.
+_looks_like_file_request = eh_pedido_de_tarefa
 
 
 def _status_payload(tool_name: str, arguments: dict | None = None) -> str:
@@ -175,7 +196,7 @@ def _status_payload(tool_name: str, arguments: dict | None = None) -> str:
 def _build_system_message() -> dict:
     return {
         "role": "system",
-        "content": f"{IDENTITY_PROMPT}\n\n{get_memory_block()}",
+        "content": f"{IDENTITY_PROMPT}\n\n{bloco_data_hora()}\n\n{get_memory_block()}\n\n{bloco_aprendizados()}",
     }
 
 
@@ -191,6 +212,18 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
     no chat history) — retrying with the same messages tends to repeat
     whatever the model just did wrong."""
     file_results: list[str] = []
+
+    # Sala do Futuro/Expansão nunca passa pela escolha do modelo — mesmo
+    # motivo do widget.py: o modelo pequeno inventa uma URL em vez de
+    # chamar a ferramenta certa quando tem outras opções na mesa.
+    eventos: list[str] = []
+    resultado_sala_futuro = resolver_sala_futuro(user_message, eventos.append)
+    if resultado_sala_futuro is not None:
+        for evento in eventos:
+            yield ("status", _status_payload("open_sala_futuro", {"query": evento}))
+        file_results.append(f"open_sala_futuro({{}}):\n{resultado_sala_futuro}")
+        return file_results
+
     for _attempt in range(FILE_PLANNING_ATTEMPTS):
         planning_messages = [
             {"role": "system", "content": FILE_PLANNING_SYSTEM},
@@ -243,6 +276,25 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     turn_tools = list(ALL_TOOLS)
 
     full_reply_parts: list[str] = []
+
+    # "aprende/documenta/anota que X" nunca passa pela escolha do modelo —
+    # regex determinística, sem chance dele inventar o fato. Sem fluxo de
+    # confirmação de commit aqui (diferente do widget.py): essa interface é
+    # sem estado entre chamadas, então só documenta e sugere pedir o commit
+    # à parte (pelo widget, que já tem esse fluxo).
+    fato = extrair_aprendizado(user_message)
+    if fato:
+        caminho_relativo = documentar_aprendizado(fato)
+        reply_text = (
+            f"Documentei isso em {caminho_relativo}. Ainda não commitei — "
+            "peça pro widget comitar quando quiser."
+            if caminho_relativo
+            else "Não entendi o que devo aprender — pode repetir?"
+        )
+        full_reply_parts.append(reply_text)
+        yield ("text", reply_text)
+        save_message("assistant", reply_text)
+        return
 
     if _looks_like_file_request(user_message):
         # Isolated from the main try/except below on purpose: a failure here
