@@ -143,6 +143,10 @@ SALA_FUTURO_PORTA = 5000
 # que tinha clicado no botão, não o que aconteceu depois, dentro do
 # navegador.
 ULTIMA_VERIFICACAO_PATH = SOFOS_FILES_ROOT / "Área de Trabalho" / "sala-futuro-alerta" / "ultima_verificacao.json"
+# app.py sobrescreve isso a cada etapa (logou, abriu curso X, respondendo
+# item Y...) — é o que dá visibilidade em tempo real de dentro do
+# navegador, não só o resultado final depois de tudo pronto.
+PROGRESSO_PATH = SOFOS_FILES_ROOT / "Área de Trabalho" / "sala-futuro-alerta" / "progresso.json"
 TIMEOUT_VERIFICACAO_SEGUNDOS = 300
 
 OPEN_SALA_FUTURO_TOOL = {
@@ -183,13 +187,27 @@ def _montar_url_sala_futuro(nome: str, verificar: bool) -> str:
     return f"{SALA_FUTURO_URL}/?{'&'.join(params)}" if params else SALA_FUTURO_URL
 
 
-def _esperar_resultado_verificacao(desde: float) -> str:
+def _esperar_resultado_verificacao(desde: float, status_cb=lambda msg: None) -> str:
     """Espera app.py terminar de processar e gravar o resultado real — o
     processamento (login + Playwright) pode levar minutos, então isso
     bloqueia a thread de fundo até um resultado novo aparecer ou estourar
-    o timeout."""
+    o timeout. Enquanto espera, também repassa pro status_cb cada nova
+    etapa que app.py for gravando em progresso.json (logou, abriu curso X,
+    respondendo item Y...) — sem isso, quem está esperando (widget ou
+    celular) fica sem nenhum sinal de vida durante os minutos do
+    processamento."""
     limite = time.time() + TIMEOUT_VERIFICACAO_SEGUNDOS
+    ultimo_progresso_visto = desde
     while time.time() < limite:
+        if PROGRESSO_PATH.exists():
+            try:
+                progresso = json.loads(PROGRESSO_PATH.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                progresso = None
+            if progresso and progresso.get("quando", 0) > ultimo_progresso_visto:
+                ultimo_progresso_visto = progresso["quando"]
+                status_cb(progresso.get("mensagem", ""))
+
         if ULTIMA_VERIFICACAO_PATH.exists():
             try:
                 status = json.loads(ULTIMA_VERIFICACAO_PATH.read_text(encoding="utf-8"))
@@ -207,7 +225,7 @@ def _esperar_resultado_verificacao(desde: float) -> str:
     return "Cliquei em Verificar Expansão, mas não vi o resultado terminar a tempo — confere direto na página."
 
 
-def open_sala_futuro(nome: str = "", verificar: bool = False) -> str:
+def open_sala_futuro(nome: str = "", verificar: bool = False, status_cb=lambda msg: None) -> str:
     desde = time.time()
     ja_estava_rodando = _porta_aberta("127.0.0.1", SALA_FUTURO_PORTA)
     url = _montar_url_sala_futuro(nome, verificar)
@@ -240,7 +258,7 @@ def open_sala_futuro(nome: str = "", verificar: bool = False) -> str:
         if not subiu:
             return "Iniciei o Sala do Futuro, mas o servidor não respondeu a tempo."
         if verificar:
-            return f"{mensagem_ok} {_esperar_resultado_verificacao(desde)}"
+            return f"{mensagem_ok} {_esperar_resultado_verificacao(desde, status_cb)}"
         return mensagem_ok
 
     try:
@@ -248,7 +266,7 @@ def open_sala_futuro(nome: str = "", verificar: bool = False) -> str:
     except Exception as exc:
         return f"Servidor já estava rodando, mas não consegui abrir o navegador: {exc}"
     if verificar:
-        return f"{mensagem_ok} {_esperar_resultado_verificacao(desde)}"
+        return f"{mensagem_ok} {_esperar_resultado_verificacao(desde, status_cb)}"
     return mensagem_ok
 
 
@@ -371,7 +389,7 @@ def resolver_sala_futuro(texto: str, status_cb) -> str | None:
     pessoa = extrair_pessoa(texto)
     verificar = bool(VERIFICAR_PATTERN.search(texto))
     status_cb("Executando open_sala_futuro...")
-    resultado = open_sala_futuro(pessoa, verificar)
+    resultado = open_sala_futuro(pessoa, verificar, status_cb)
     if pessoa:
         status_cb("Lendo login...")
         resultado += "\n\n" + ler_login(pessoa)

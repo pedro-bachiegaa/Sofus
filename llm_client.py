@@ -1,4 +1,6 @@
 import json
+import queue
+import threading
 from typing import Iterator
 
 import ollama
@@ -216,11 +218,31 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
     # Sala do Futuro/Expansão nunca passa pela escolha do modelo — mesmo
     # motivo do widget.py: o modelo pequeno inventa uma URL em vez de
     # chamar a ferramenta certa quando tem outras opções na mesa.
-    eventos: list[str] = []
-    resultado_sala_futuro = resolver_sala_futuro(user_message, eventos.append)
+    #
+    # resolver_sala_futuro é síncrono e pode bloquear minutos (aguardando o
+    # Playwright terminar) — chamado direto aqui, o generator não conseguiria
+    # yield nada até ele retornar, e o celular ficaria sem nenhum sinal de
+    # vida durante todo o processamento. Roda numa thread à parte e usa uma
+    # fila só pra converter os status_cb (síncronos) em eventos SSE em
+    # tempo real, conforme cada etapa realmente acontece.
+    fila: "queue.Queue[str | object]" = queue.Queue()
+    _FIM = object()
+    resultado_holder: dict = {}
+
+    def _worker():
+        resultado_holder["valor"] = resolver_sala_futuro(user_message, fila.put)
+        fila.put(_FIM)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    while True:
+        evento = fila.get()
+        if evento is _FIM:
+            break
+        yield ("status", _status_payload("open_sala_futuro", {"query": evento}))
+
+    resultado_sala_futuro = resultado_holder.get("valor")
     if resultado_sala_futuro is not None:
-        for evento in eventos:
-            yield ("status", _status_payload("open_sala_futuro", {"query": evento}))
         file_results.append(f"open_sala_futuro({{}}):\n{resultado_sala_futuro}")
         return file_results
 
