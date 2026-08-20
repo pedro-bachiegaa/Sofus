@@ -147,7 +147,12 @@ ULTIMA_VERIFICACAO_PATH = SOFOS_FILES_ROOT / "Área de Trabalho" / "sala-futuro-
 # item Y...) — é o que dá visibilidade em tempo real de dentro do
 # navegador, não só o resultado final depois de tudo pronto.
 PROGRESSO_PATH = SOFOS_FILES_ROOT / "Área de Trabalho" / "sala-futuro-alerta" / "progresso.json"
-TIMEOUT_VERIFICACAO_SEGUNDOS = 300
+# Uma verificação real (com pendência de verdade) pode passar fácil de 5min
+# — cada questão leva ~60s só de "tempo de leitura" configurado, fora
+# carregamento de página e a IA pensando. 5min só dava pra runs vazias
+# ("nenhuma pendência"). Com o progresso em tempo real já mostrando o que
+# está acontecendo, esperar mais tempo deixou de ser um problema de UX.
+TIMEOUT_VERIFICACAO_SEGUNDOS = 1800
 
 OPEN_SALA_FUTURO_TOOL = {
     "type": "function",
