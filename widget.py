@@ -14,8 +14,12 @@
 # ============================================================
 
 import os
+import re
+import socket
 import threading
+import time
 import tkinter as tk
+from pathlib import Path
 from tkinter import messagebox, scrolledtext
 
 import ollama
@@ -64,6 +68,48 @@ MODELO_TAREFAS = os.getenv("OLLAMA_FILE_PLANNING_MODEL", "llama3.2:3b")
 
 # Voz ativada por padrão? Pode desligar pra resposta só em texto
 VOZ_ATIVADA = os.getenv("SOFOS_VOZ", "true").lower() == "true"
+
+# ── Servidor remoto (acesso do celular via Tailscale) ───────
+# Não é ferramenta do llm_client.py de propósito: se você já está
+# conversando por lá, o servidor já está rodando — só faz sentido pedir
+# isso pelo widget (rodando local, o servidor pode estar desligado).
+SERVIDOR_REMOTO_BAT = Path(__file__).resolve().parent / "INICIAR_SERVIDOR.bat"
+SERVIDOR_REMOTO_PORTA = 8000
+SERVIDOR_REMOTO_URL = "http://100.68.70.18:8000/mobile"
+
+_VERBO_SERVIDOR = re.compile(r"\b(abr\w+|lig\w+|inici\w+|sob\w+|levant\w+)\b", re.IGNORECASE)
+_ALVO_SERVIDOR = re.compile(r"\bservidor\b", re.IGNORECASE)
+_REMOTO_HINT = re.compile(r"\b(remot\w+|celular|mobile|tailscale)\b", re.IGNORECASE)
+
+
+def _eh_pedido_de_servidor_remoto(texto: str) -> bool:
+    """Verbo + 'servidor' + uma pista de que é o remoto (não o do Sala do
+    Futuro, que também tem 'servidor' em várias mensagens antigas)."""
+    return bool(_VERBO_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto) and _REMOTO_HINT.search(texto))
+
+
+def _servidor_remoto_no_ar() -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", SERVIDOR_REMOTO_PORTA)) == 0
+
+
+def abrir_servidor_remoto() -> str:
+    if _servidor_remoto_no_ar():
+        return f"O servidor já estava rodando — acessa em {SERVIDOR_REMOTO_URL}."
+    if not SERVIDOR_REMOTO_BAT.exists():
+        return f"Não encontrei {SERVIDOR_REMOTO_BAT.name} — confere se o arquivo existe."
+    os.startfile(SERVIDOR_REMOTO_BAT)
+    subiu = False
+    for _ in range(20):
+        time.sleep(1)
+        if _servidor_remoto_no_ar():
+            subiu = True
+            break
+    if not subiu:
+        return "Iniciei o servidor, mas ele não respondeu a tempo — confere a janela que abriu."
+    return f"Abri o servidor remoto — acessa em {SERVIDOR_REMOTO_URL}."
+
 
 IDENTITY_PROMPT_WIDGET = (
     "Você é Sofos, o agente pessoal do Pedro. Responda sempre em português "
@@ -396,6 +442,14 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2b: Servidor remoto ("abre o servidor remoto") ─
+        if _eh_pedido_de_servidor_remoto(texto):
+            threading.Thread(
+                target=self._executar_abrir_servidor_remoto,
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 3: Tarefa (arquivo, script, navegador) ────
         # Checado ANTES do clique: "abre X" também bate no detector de
         # clique (clique.py), mas um alvo conhecido (arquivo/site/Sala do
@@ -507,6 +561,10 @@ class JanelaFlutuante:
         fato = extrair_aprendizado(texto)
         if fato:
             self._executar_aprendizado(fato)
+            return
+
+        if _eh_pedido_de_servidor_remoto(texto):
+            self._executar_abrir_servidor_remoto()
             return
 
         if eh_pedido_de_tarefa(texto):
@@ -655,6 +713,24 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao comitar: {e}\n\n")
             self._atualizar_status("Erro ao comitar.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_abrir_servidor_remoto(self):
+        """Abre o INICIAR_SERVIDOR.bat (sem passar por nenhum modelo — é
+        regex determinística) e espera confirmar que subiu."""
+        self._atualizar_status("Abrindo servidor remoto...")
+        self._desabilitar_botoes()
+        try:
+            resultado = abrir_servidor_remoto()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao abrir servidor: {e}\n\n")
+            self._atualizar_status("Erro ao abrir servidor.")
         finally:
             self._habilitar_botoes()
 
