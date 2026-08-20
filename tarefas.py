@@ -362,7 +362,7 @@ def eh_script_generico(texto: str) -> bool:
 
 VERBO_TAREFA = re.compile(
     r"\b(abr[ae]|abrir|list\w+|mostr\w+|leia|ler|conte[uú]do|rod[ae]|rodar|"
-    r"execut\w+|inici\w+|acess\w+|pesquis\w+|busc\w+|procur\w+|verif\w+|"
+    r"execut\w+|inici\w+|acess\w+|pesquis\w+|bus[cq]\w+|procur\w+|verif\w+|"
     r"ach\w+|localiz\w+)\b",
     re.IGNORECASE,
 )
