@@ -375,7 +375,12 @@ ALVO_TAREFA = re.compile(
     r"\b(arquivos?|pastas?|scripts?|document\w+|desktop|[aá]rea de trabalho|"
     r"onedrive|computador|diret[oó]rio|site|navegador|internet|p[aá]gina|"
     r"google|youtube|gmail|github|link|expans[aã]o|sala|"
-    r"atividades?)\b",
+    r"atividades?)\b"
+    # OU um nome de arquivo direto, tipo "Insano.replay" — sem isso, "busca
+    # Insano.replay" não batia (tinha o verbo "busca", mas nenhuma das
+    # palavras-categoria acima), caía no chat normal e o modelo inventava
+    # uma resposta em vez de procurar de verdade.
+    r"|\.\w{2,6}\b",
     re.IGNORECASE,
 )
 
