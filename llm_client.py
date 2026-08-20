@@ -8,11 +8,13 @@ import ollama
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
 from db import get_all_messages, save_message
 from files import (
+    BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
     OPEN_PATH_TOOL,
     OPEN_URL_TOOL,
     READ_FILE_TOOL,
     RUN_SCRIPT_TOOL,
+    buscar_arquivo,
     list_files,
     open_path,
     open_url,
@@ -74,7 +76,10 @@ Você tem acesso a estas ferramentas:
   ou learn_topic_deeply). Use antes de responder perguntas sobre um tópico que
   você pode já ter estudado.
 - list_files: lista arquivos e pastas dentro da pasta OneDrive de Pedro
-  (Documentos, Área de Trabalho, etc).
+  (Documentos, Área de Trabalho, etc) — só quando ele já disser a pasta certa.
+- buscar_arquivo: procura um arquivo pelo nome (ou parte dele) em toda a
+  área permitida, sem precisar saber a pasta — use quando o usuário pedir
+  para "achar", "localizar", "procurar" ou "buscar" um arquivo.
 - read_file: lê o conteúdo de um arquivo de texto dentro dessa pasta.
 - open_path: abre um arquivo ou pasta no programa padrão do Windows (Explorer,
   leitor de PDF, etc). Use quando o usuário pedir para "abrir" algo.
@@ -125,6 +130,7 @@ ALL_TOOLS = [
     RUN_SCRIPT_TOOL,
     OPEN_URL_TOOL,
     OPEN_SALA_FUTURO_TOOL,
+    BUSCAR_ARQUIVO_TOOL,
 ]
 TOOLS_BY_NAME = {
     "remember_fact": remember_fact,
@@ -137,6 +143,7 @@ TOOLS_BY_NAME = {
     "run_script": run_script,
     "open_url": open_url,
     "open_sala_futuro": open_sala_futuro,
+    "buscar_arquivo": buscar_arquivo,
 }
 
 # The small local model reliably calls a file tool when it's the ONLY thing
@@ -150,7 +157,10 @@ TOOLS_BY_NAME = {
 # auto-search shortcut: force the real lookup first, then let the model
 # just narrate real results instead of deciding whether to look anything up
 # at all.
-FILE_TOOLS = [LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL, OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL]
+FILE_TOOLS = [
+    LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL,
+    OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL, BUSCAR_ARQUIVO_TOOL,
+]
 FILE_TOOLS_BY_NAME = {
     "list_files": list_files,
     "read_file": read_file,
@@ -158,23 +168,25 @@ FILE_TOOLS_BY_NAME = {
     "run_script": run_script,
     "open_url": open_url,
     "open_sala_futuro": open_sala_futuro,
+    "buscar_arquivo": buscar_arquivo,
 }
 MAX_FILE_PLANNING_ITERATIONS = 3
 
 FILE_PLANNING_SYSTEM = f"""Você é Sofos. Pedro pediu algo envolvendo arquivos,
 pastas, scripts, um site ou o Sala do Futuro. Você tem ferramentas REAIS
 para isso — list_files, read_file, open_path, run_script, open_url,
-open_sala_futuro. list_files/read_file/open_path/run_script enxergam a
-pasta {SOFOS_FILES_ROOT} e tudo dentro dela (isso cobre Documentos, Área de
-Trabalho, etc) — use caminhos relativos a essa pasta. "Expansão", "Expansão
-Noturno" e "Sala do Futuro" sempre significam open_sala_futuro — não existe
-um script separado com esse nome, não tente list_files ou run_script para
-isso.
+open_sala_futuro, buscar_arquivo. list_files/read_file/open_path/run_script
+enxergam a pasta {SOFOS_FILES_ROOT} e tudo dentro dela (isso cobre
+Documentos, Área de Trabalho, etc) — use caminhos relativos a essa pasta.
+Se o usuário pedir pra achar/localizar/procurar um arquivo sem dizer a
+pasta exata, use buscar_arquivo (procura em tudo) em vez de list_files
+(lista só uma pasta específica). "Expansão", "Expansão Noturno" e "Sala do
+Futuro" sempre significam open_sala_futuro — não existe um script separado
+com esse nome, não tente list_files ou run_script para isso.
 
 Chame a ferramenta certa agora. Nunca invente nomes de arquivo, pastas ou
-conteúdo — se não souber o caminho exato, comece chamando list_files na
-pasta mais provável para descobrir o que existe de verdade antes de
-responder."""
+conteúdo — se não souber o caminho exato, use list_files ou buscar_arquivo
+primeiro para descobrir o que existe de verdade antes de responder."""
 
 # Detecção (verbo + alvo) e as próprias ferramentas de Sala do
 # Futuro/aprendizado vêm de tarefas.py — mesmo módulo que o widget.py usa,

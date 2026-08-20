@@ -82,6 +82,71 @@ def list_files(path: str = "") -> str:
     return "\n".join(lines)
 
 
+BUSCAR_ARQUIVO_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "buscar_arquivo",
+        "description": (
+            "Procura um arquivo pelo nome (ou parte do nome) em toda a área "
+            "permitida, sem precisar saber em qual pasta está — é uma busca "
+            "de verdade, não a busca do Explorador de Arquivos do Windows. "
+            "Use quando o usuário pedir para 'achar', 'localizar', "
+            "'procurar' ou 'buscar' um arquivo. Se ele já disser a pasta "
+            "certa, use list_files em vez disso (mais rápido)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nome": {
+                    "type": "string",
+                    "description": "Nome do arquivo, ou parte dele, ex: 'relatorio' ou 'foto.jpg'.",
+                }
+            },
+            "required": ["nome"],
+        },
+    },
+}
+
+# Pastas que só atrapalham uma busca por nome de arquivo — dependências,
+# cache, controle de versão — nunca é isso que o Pedro está procurando.
+_PASTAS_IGNORADAS_BUSCA = {"node_modules", "__pycache__", ".git", "venv", ".venv", "dist", "build"}
+MAX_RESULTADOS_BUSCA = 30
+LIMITE_ARQUIVOS_VARRIDOS_BUSCA = 50_000  # segurança contra a busca travar numa pasta gigante
+
+
+def buscar_arquivo(nome: str) -> str:
+    nome = nome.strip()
+    if not nome:
+        return "Nenhum nome informado pra buscar."
+    nome_lower = nome.lower()
+
+    encontrados: list[str] = []
+    varridos = 0
+    limite_atingido = False
+
+    for raiz, pastas, arquivos in os.walk(SOFOS_FILES_ROOT):
+        pastas[:] = [p for p in pastas if p not in _PASTAS_IGNORADAS_BUSCA and not p.startswith(".")]
+        for arquivo in arquivos:
+            varridos += 1
+            if varridos > LIMITE_ARQUIVOS_VARRIDOS_BUSCA:
+                limite_atingido = True
+                break
+            if nome_lower in arquivo.lower():
+                relativo = Path(raiz).joinpath(arquivo).relative_to(SOFOS_FILES_ROOT)
+                encontrados.append(str(relativo))
+                if len(encontrados) >= MAX_RESULTADOS_BUSCA:
+                    break
+        if limite_atingido or len(encontrados) >= MAX_RESULTADOS_BUSCA:
+            break
+
+    if not encontrados:
+        return f"Não encontrei nenhum arquivo com '{nome}' no nome."
+
+    linhas = "\n".join(f"- {c}" for c in encontrados)
+    aviso = "\n\n(mostrando só os primeiros resultados, tem mais)" if len(encontrados) >= MAX_RESULTADOS_BUSCA else ""
+    return f"Encontrei {len(encontrados)} arquivo(s):\n{linhas}{aviso}"
+
+
 READ_FILE_TOOL = {
     "type": "function",
     "function": {

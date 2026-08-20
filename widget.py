@@ -33,11 +33,13 @@ import vision
 import clique
 import agente
 from files import (
+    BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
     OPEN_PATH_TOOL,
     OPEN_URL_TOOL,
     READ_FILE_TOOL,
     RUN_SCRIPT_TOOL,
+    buscar_arquivo,
     list_files,
     open_path,
     open_url,
@@ -166,7 +168,10 @@ IDENTITY_PROMPT_WIDGET = (
     "informação."
 )
 
-TASK_TOOLS = [LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL, OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL]
+TASK_TOOLS = [
+    LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL,
+    OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL, BUSCAR_ARQUIVO_TOOL,
+]
 TASK_TOOLS_BY_NAME = {
     "list_files": list_files,
     "read_file": read_file,
@@ -174,18 +179,22 @@ TASK_TOOLS_BY_NAME = {
     "run_script": run_script,
     "open_url": open_url,
     "open_sala_futuro": open_sala_futuro,
+    "buscar_arquivo": buscar_arquivo,
 }
 MAX_TASK_ITERATIONS = 3
 
 TAREFA_SYSTEM = """Você é Sofos. Pedro pediu algo envolvendo arquivos, pastas,
 scripts, um site ou o Sala do Futuro — você tem ferramentas REAIS para isso:
-list_files, read_file, open_path, run_script, open_url, open_sala_futuro.
-Chame a ferramenta certa agora, com os argumentos corretos. "Expansão",
-"Expansão Noturno" e "Sala do Futuro" sempre significam open_sala_futuro —
-não existe um script separado com esse nome, não tente list_files ou
-run_script para isso. Nunca invente nomes de arquivo ou conteúdo — se não
-souber o caminho exato de um arquivo, use list_files primeiro para descobrir
-o que existe de verdade."""
+list_files, read_file, open_path, run_script, open_url, open_sala_futuro,
+buscar_arquivo. Se o usuário pedir pra achar/localizar/procurar um arquivo
+sem dizer a pasta exata, use buscar_arquivo (não list_files — list_files só
+lista uma pasta específica, não procura em tudo). Chame a ferramenta certa
+agora, com os argumentos corretos. "Expansão", "Expansão Noturno" e "Sala do
+Futuro" sempre significam open_sala_futuro — não existe um script separado
+com esse nome, não tente list_files ou run_script para isso. Nunca invente
+nomes de arquivo ou conteúdo — se não souber o caminho exato, use
+list_files ou buscar_arquivo primeiro para descobrir o que existe de
+verdade."""
 
 
 def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[str]:
