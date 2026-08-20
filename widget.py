@@ -16,6 +16,7 @@
 import os
 import re
 import socket
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -77,21 +78,40 @@ SERVIDOR_REMOTO_BAT = Path(__file__).resolve().parent / "INICIAR_SERVIDOR.bat"
 SERVIDOR_REMOTO_PORTA = 8000
 SERVIDOR_REMOTO_URL = "http://100.68.70.18:8000/mobile"
 
-_VERBO_SERVIDOR = re.compile(r"\b(abr\w+|lig\w+|inici\w+|sob\w+|levant\w+)\b", re.IGNORECASE)
+_VERBO_ABRIR_SERVIDOR = re.compile(r"\b(abr\w+|lig\w+|inici\w+|sob\w+|levant\w+)\b", re.IGNORECASE)
+_VERBO_FECHAR_SERVIDOR = re.compile(r"\b(deslig\w+|fech\w+|encerr\w+|derrub\w+|par\w+)\b", re.IGNORECASE)
 _ALVO_SERVIDOR = re.compile(r"\bservidor\b", re.IGNORECASE)
 _REMOTO_HINT = re.compile(r"\b(remot\w+|celular|mobile|tailscale)\b", re.IGNORECASE)
+# "ligado" bate em _VERBO_ABRIR_SERVIDOR (lig\w+) também — por isso o status
+# precisa ser checado ANTES de abrir/fechar no orquestrador, senão "o
+# servidor está ligado?" dispara abrir_servidor_remoto por engano.
+_STATUS_HINT = re.compile(r"\b(ligado|desligado|status|rodando|ativo|aberto|no ar)\b", re.IGNORECASE)
 
 
-def _eh_pedido_de_servidor_remoto(texto: str) -> bool:
-    """Verbo + 'servidor' + uma pista de que é o remoto (não o do Sala do
-    Futuro, que também tem 'servidor' em várias mensagens antigas)."""
-    return bool(_VERBO_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto) and _REMOTO_HINT.search(texto))
+def _eh_pedido_de_abrir_servidor_remoto(texto: str) -> bool:
+    """Verbo de abrir + 'servidor' + uma pista de que é o remoto (não o do
+    Sala do Futuro, que também tem 'servidor' em várias mensagens antigas)."""
+    return bool(_VERBO_ABRIR_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto) and _REMOTO_HINT.search(texto))
+
+
+def _eh_pedido_de_fechar_servidor_remoto(texto: str) -> bool:
+    return bool(_VERBO_FECHAR_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto) and _REMOTO_HINT.search(texto))
+
+
+def _eh_pergunta_status_servidor_remoto(texto: str) -> bool:
+    return bool(_ALVO_SERVIDOR.search(texto) and _REMOTO_HINT.search(texto) and _STATUS_HINT.search(texto))
 
 
 def _servidor_remoto_no_ar() -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.5)
         return s.connect_ex(("127.0.0.1", SERVIDOR_REMOTO_PORTA)) == 0
+
+
+def status_servidor_remoto() -> str:
+    if _servidor_remoto_no_ar():
+        return f"O servidor remoto está ligado — acessível em {SERVIDOR_REMOTO_URL}."
+    return "O servidor remoto está desligado."
 
 
 def abrir_servidor_remoto() -> str:
@@ -109,6 +129,31 @@ def abrir_servidor_remoto() -> str:
     if not subiu:
         return "Iniciei o servidor, mas ele não respondeu a tempo — confere a janela que abriu."
     return f"Abri o servidor remoto — acessa em {SERVIDOR_REMOTO_URL}."
+
+
+def _pid_escutando_porta(porta: int) -> str:
+    saida = subprocess.run(
+        ["netstat", "-ano"], capture_output=True, text=True, encoding="utf-8", errors="replace"
+    ).stdout
+    for linha in saida.splitlines():
+        if f":{porta} " in linha and "LISTENING" in linha:
+            partes = linha.split()
+            if partes:
+                return partes[-1]
+    return ""
+
+
+def fechar_servidor_remoto() -> str:
+    if not _servidor_remoto_no_ar():
+        return "O servidor remoto já estava desligado."
+    pid = _pid_escutando_porta(SERVIDOR_REMOTO_PORTA)
+    if not pid:
+        return "O servidor está respondendo, mas não achei o processo pra fechar — fecha a janela dele manualmente."
+    try:
+        subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True, text=True, check=True)
+    except subprocess.CalledProcessError as exc:
+        return f"Não consegui fechar o servidor: {exc}"
+    return "Servidor remoto desligado."
 
 
 IDENTITY_PROMPT_WIDGET = (
@@ -442,12 +487,17 @@ class JanelaFlutuante:
             ).start()
             return
 
-        # ── Caso 2b: Servidor remoto ("abre o servidor remoto") ─
-        if _eh_pedido_de_servidor_remoto(texto):
-            threading.Thread(
-                target=self._executar_abrir_servidor_remoto,
-                daemon=True,
-            ).start()
+        # ── Caso 2b: Servidor remoto (status/abrir/fechar) ──
+        # Status checado ANTES de abrir/fechar: "está ligado" também bate
+        # no verbo de abrir ("lig\w+"), senão viraria um "abre" por engano.
+        if _eh_pergunta_status_servidor_remoto(texto):
+            threading.Thread(target=self._executar_status_servidor_remoto, daemon=True).start()
+            return
+        if _eh_pedido_de_fechar_servidor_remoto(texto):
+            threading.Thread(target=self._executar_fechar_servidor_remoto, daemon=True).start()
+            return
+        if _eh_pedido_de_abrir_servidor_remoto(texto):
+            threading.Thread(target=self._executar_abrir_servidor_remoto, daemon=True).start()
             return
 
         # ── Caso 3: Tarefa (arquivo, script, navegador) ────
@@ -563,7 +613,13 @@ class JanelaFlutuante:
             self._executar_aprendizado(fato)
             return
 
-        if _eh_pedido_de_servidor_remoto(texto):
+        if _eh_pergunta_status_servidor_remoto(texto):
+            self._executar_status_servidor_remoto()
+            return
+        if _eh_pedido_de_fechar_servidor_remoto(texto):
+            self._executar_fechar_servidor_remoto()
+            return
+        if _eh_pedido_de_abrir_servidor_remoto(texto):
             self._executar_abrir_servidor_remoto()
             return
 
@@ -731,6 +787,38 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao abrir servidor: {e}\n\n")
             self._atualizar_status("Erro ao abrir servidor.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_fechar_servidor_remoto(self):
+        self._atualizar_status("Fechando servidor remoto...")
+        self._desabilitar_botoes()
+        try:
+            resultado = fechar_servidor_remoto()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao fechar servidor: {e}\n\n")
+            self._atualizar_status("Erro ao fechar servidor.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_status_servidor_remoto(self):
+        self._atualizar_status("Checando servidor remoto...")
+        self._desabilitar_botoes()
+        try:
+            resultado = status_servidor_remoto()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao checar servidor: {e}\n\n")
+            self._atualizar_status("Erro ao checar servidor.")
         finally:
             self._habilitar_botoes()
 
