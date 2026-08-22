@@ -40,6 +40,12 @@ _PASTA_POR_DOMINIO = {
 # mensagem genérica.
 _NOME_ARQUIVO_PATTERN = re.compile(r'(?:Merging formats into|Destination:)\s+"?(.+?\.\w+)"?\s*$', re.MULTILINE)
 
+# Nome de arquivo intermediário do yt-dlp antes do merge (ex:
+# "...f251.webm" ou "...fdash-123v.mp4") — se isso sobrar como resultado
+# final, o merge não rolou (normalmente porque não achou o ffmpeg) e o
+# Pedro ficou só com um pedaço (vídeo OU áudio), não o vídeo completo.
+_NOME_NAO_MESCLADO_PATTERN = re.compile(r"\.f[\w-]+\.\w+$")
+
 
 def _limpar_url(bruta: str) -> str:
     """Tira pontuação de frase colada no final (ex: '...reel/abc123.' numa
@@ -62,24 +68,53 @@ def _extrair_nome_arquivo(saida: str) -> str:
     return matches[-1] if matches else ""
 
 
+def _localizar_no_winget(nome_exe: str) -> str:
+    """Fallback pra quando o PATH desse processo está desatualizado — o
+    Sofos pode ficar rodando por dias, e o winget só atualiza o PATH de
+    janelas/processos novos ("restart your shell to use the new value").
+    Procura direto na pasta de pacotes do winget em vez de depender do PATH
+    herdado na hora que esse processo começou."""
+    pasta_pacotes = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Packages"
+    if not pasta_pacotes.is_dir():
+        return ""
+    encontrados = list(pasta_pacotes.glob(f"**/{nome_exe}"))
+    return str(encontrados[0]) if encontrados else ""
+
+
+def _localizar_executavel(nome: str) -> str:
+    """PATH primeiro (caso normal); só cai pro fallback do winget se não
+    achar — ver _localizar_no_winget."""
+    return shutil.which(nome) or _localizar_no_winget(f"{nome}.exe")
+
+
 def eh_pedido_de_download(texto: str) -> bool:
     return bool(_VERBO_BAIXAR.search(texto) and _URL_PATTERN.search(texto))
 
 
 def baixar_video(url: str) -> str:
-    if not shutil.which("yt-dlp"):
+    yt_dlp_exe = _localizar_executavel("yt-dlp")
+    if not yt_dlp_exe:
         return (
-            "yt-dlp não está disponível no PATH. Se acabou de instalar, feche e "
-            "abra de novo o terminal/servidor do Sofos — o Windows só atualiza "
-            "o PATH em janelas novas."
+            "yt-dlp não está disponível. Se acabou de instalar, feche e abra de "
+            "novo o terminal/servidor do Sofos — o Windows só atualiza o PATH "
+            "em janelas novas."
         )
 
     pasta = SOFOS_VIDEOS_ROOT / _pasta_para_url(url)
     pasta.mkdir(parents=True, exist_ok=True)
 
+    # Formato explícito (melhor vídeo + melhor áudio, mesclados em mp4) em
+    # vez do padrão do yt-dlp — sem isso, se o ffmpeg não for encontrado
+    # pra mesclar, ele silenciosamente baixa só uma faixa (viu isso
+    # acontecer: um vídeo do YouTube virou só o áudio, sem aviso nenhum).
+    comando = [yt_dlp_exe, "-f", "bv*+ba/b", "--merge-output-format", "mp4", url]
+    ffmpeg_exe = _localizar_executavel("ffmpeg")
+    if ffmpeg_exe:
+        comando += ["--ffmpeg-location", str(Path(ffmpeg_exe).parent)]
+
     try:
         resultado = subprocess.run(
-            ["yt-dlp", url],
+            comando,
             cwd=pasta,
             capture_output=True,
             text=True,
@@ -99,9 +134,18 @@ def baixar_video(url: str) -> str:
         return f"Não consegui baixar o vídeo: {ultima_linha}"
 
     nome_arquivo = _extrair_nome_arquivo(saida)
-    if nome_arquivo:
-        return f"Baixei '{nome_arquivo}' em Videos/{pasta.name}."
-    return f"Baixei o vídeo em Videos/{pasta.name}."
+    if not nome_arquivo:
+        return f"Baixei o vídeo em Videos/{pasta.name}."
+
+    if _NOME_NAO_MESCLADO_PATTERN.search(nome_arquivo):
+        aviso_ffmpeg = "" if ffmpeg_exe else " (não achei o ffmpeg instalado)"
+        return (
+            f"Baixei '{nome_arquivo}' em Videos/{pasta.name}, mas parece que só "
+            f"veio uma parte (vídeo ou áudio, não os dois juntos){aviso_ffmpeg} — "
+            "confere o arquivo antes de assumir que está completo."
+        )
+
+    return f"Baixei '{nome_arquivo}' em Videos/{pasta.name}."
 
 
 def resolver_download(texto: str, status_cb=lambda msg: None) -> str | None:
