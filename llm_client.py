@@ -8,6 +8,7 @@ import ollama
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
 from consciencia import bloco_arquitetura
 from db import get_all_messages, save_message
+from downloads import eh_pedido_de_download, resolver_download
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -91,6 +92,11 @@ Você tem acesso a estas ferramentas:
 - open_sala_futuro: abre (e opcionalmente já verifica) o Sala do Futuro —
   "Expansão"/"Expansão Noturno"/"Sala do Futuro" sempre significam essa
   ferramenta, nunca um script separado.
+
+Se o usuário pedir para "baixar"/"baixa" um vídeo junto de um link (Instagram,
+YouTube, TikTok etc.), você já baixa isso sozinho — não é uma ferramenta que
+você escolhe chamar, ela dispara automaticamente antes da sua resposta e o
+resultado real (nome do arquivo e pasta) chega pronto pra você repassar.
 
 Todas as ferramentas de arquivo (list_files, read_file, open_path, run_script)
 só enxergam a pasta OneDrive de Pedro e tudo dentro dela (isso já cobre
@@ -262,6 +268,31 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
         file_results.append(f"open_sala_futuro({{}}):\n{resultado_sala_futuro}")
         return file_results
 
+    # Download de vídeo (yt-dlp) — mesmo motivo e mesmo formato do bloco de
+    # Sala do Futuro acima: resolver_download já decide sozinho (regex) se o
+    # texto é sobre isso e volta None rápido se não for; roda em thread
+    # porque o download em si pode levar minutos e o generator precisa
+    # continuar repassando status_cb em tempo real enquanto isso acontece.
+    fila_download: "queue.Queue[str | object]" = queue.Queue()
+    resultado_holder_download: dict = {}
+
+    def _worker_download():
+        resultado_holder_download["valor"] = resolver_download(user_message, fila_download.put)
+        fila_download.put(_FIM)
+
+    threading.Thread(target=_worker_download, daemon=True).start()
+
+    while True:
+        evento = fila_download.get()
+        if evento is _FIM:
+            break
+        yield ("status", _status_payload("baixar_video", {"query": evento}))
+
+    resultado_download = resultado_holder_download.get("valor")
+    if resultado_download is not None:
+        file_results.append(f"baixar_video({{}}):\n{resultado_download}")
+        return file_results
+
     for _attempt in range(FILE_PLANNING_ATTEMPTS):
         planning_messages = [
             {"role": "system", "content": FILE_PLANNING_SYSTEM},
@@ -334,7 +365,10 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         save_message("assistant", reply_text)
         return
 
-    if _looks_like_file_request(user_message):
+    # "baixa/baixe <url>" não passa por eh_pedido_de_tarefa (regex própria
+    # em downloads.py, verbo diferente) — checado à parte aqui pra abrir o
+    # mesmo caminho de resolução determinística de baixo.
+    if _looks_like_file_request(user_message) or eh_pedido_de_download(user_message):
         # Isolated from the main try/except below on purpose: a failure here
         # (Ollama hiccup, a tool handler raising) must still end in a spoken
         # reply and a saved assistant message, same guarantee the main loop

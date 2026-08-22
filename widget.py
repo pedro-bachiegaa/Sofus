@@ -33,6 +33,7 @@ import vision
 import clique
 import agente
 from consciencia import bloco_arquitetura
+from downloads import eh_pedido_de_download, resolver_download
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -510,6 +511,17 @@ class JanelaFlutuante:
             threading.Thread(target=self._executar_abrir_servidor_remoto, daemon=True).start()
             return
 
+        # ── Caso 2c: Download de vídeo por URL ─────────────
+        # Verbo próprio ("baix...", não bate em VERBO_TAREFA) — checado
+        # antes de tarefa/clique pra não disputar com eles.
+        if eh_pedido_de_download(texto):
+            threading.Thread(
+                target=self._executar_download,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 3: Tarefa (arquivo, script, navegador) ────
         # Checado ANTES do clique: "abre X" também bate no detector de
         # clique (clique.py), mas um alvo conhecido (arquivo/site/Sala do
@@ -631,6 +643,10 @@ class JanelaFlutuante:
             return
         if _eh_pedido_de_abrir_servidor_remoto(texto):
             self._executar_abrir_servidor_remoto()
+            return
+
+        if eh_pedido_de_download(texto):
+            self._executar_download(texto)
             return
 
         if eh_pedido_de_tarefa(texto):
@@ -870,6 +886,30 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro na tarefa: {e}\n\n")
             self._atualizar_status("Erro ao executar tarefa.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_download(self, texto: str):
+        """Baixa um vídeo (Instagram, YouTube, TikTok...) por URL via
+        yt-dlp — determinístico, sem passar pelo Ollama (ver downloads.py).
+        Pode levar até alguns minutos, então roda sempre em thread."""
+        self._atualizar_status("Baixando vídeo...")
+        self._desabilitar_botoes()
+
+        def status_e_conversa(msg: str):
+            self._atualizar_status(msg)
+            self._mostrar("sistema", f"  → {msg}\n")
+
+        try:
+            resultado = resolver_download(texto, status_e_conversa)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao baixar vídeo: {e}\n\n")
+            self._atualizar_status("Erro ao baixar vídeo.")
         finally:
             self._habilitar_botoes()
 

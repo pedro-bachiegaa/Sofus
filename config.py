@@ -42,3 +42,7 @@ SOFOS_SERIAL_BAUD_RATE = int(os.getenv("SOFOS_SERIAL_BAUD_RATE", "9600"))
 # are empty shells here because OneDrive has them redirected. Using the
 # OneDrive root avoids hardcoding OS/language-specific folder names.
 SOFOS_FILES_ROOT = Path(os.getenv("SOFOS_FILES_ROOT", str(BASE_DIR.parent.parent)))
+
+# Pasta base pra downloads.py (baixar vídeo por URL via yt-dlp) — cada site
+# ganha uma subpasta dentro dela (ex: Videos/Instagram, Videos/YouTube).
+SOFOS_VIDEOS_ROOT = Path(os.getenv("SOFOS_VIDEOS_ROOT", str(Path.home() / "Videos")))

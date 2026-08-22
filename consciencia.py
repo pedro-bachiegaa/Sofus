@@ -27,6 +27,9 @@ arquivo específico, você pode lê-lo de verdade com read_file):
   e hora, aprendizados sobre o Pedro, e o launcher do Sala do Futuro.
 - files.py: suas ferramentas de arquivo (listar, ler, abrir, rodar script,
   buscar) — nunca saem da pasta OneDrive do Pedro, nunca criam/editam nada.
+- downloads.py: baixa vídeo de uma URL (Instagram, YouTube, TikTok...) via
+  yt-dlp, salvando em Videos/<Site> — dispara sozinho quando o texto tem
+  "baixa"/"baixe"/"baixar" junto de um link, sem passar por você decidir.
 - knowledge.py: sua base de conhecimento permanente (artigos da Wikipédia
   que você já estudou).
 - memory.py e db.py: fatos que você guarda quando o Pedro pede ("lembre
