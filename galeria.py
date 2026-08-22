@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
 
-from config import SOFOS_IMAGES_ROOT
+from config import SOFOS_GALLERY_DL_BROWSER, SOFOS_IMAGES_ROOT
 from executaveis import localizar_executavel
 
 DOWNLOAD_TIMEOUT_SEGUNDOS = 300
@@ -119,6 +119,20 @@ def eh_pedido_de_galeria(texto: str) -> bool:
     return bool(_extrair_usuario_instagram(texto))
 
 
+# Instagram exige login pra baixar quase tudo desde 2023, até perfil
+# público (dá "HTTP redirect to login page" sem isso, confirmado na
+# prática) — outros sites (Pixiv, Reddit, X) não bateram nesse erro ainda,
+# então os cookies só entram pro Instagram por enquanto.
+_DOMINIOS_QUE_EXIGEM_LOGIN = {"instagram.com"}
+
+
+def _flags_de_autenticacao(url: str) -> list[str]:
+    dominio = urlparse(url).netloc.lower().removeprefix("www.")
+    if dominio in _DOMINIOS_QUE_EXIGEM_LOGIN:
+        return ["--cookies-from-browser", SOFOS_GALLERY_DL_BROWSER]
+    return []
+
+
 def baixar_galeria(url: str) -> str:
     gallery_dl_exe = localizar_executavel("gallery-dl")
     if not gallery_dl_exe:
@@ -131,9 +145,11 @@ def baixar_galeria(url: str) -> str:
     pasta = SOFOS_IMAGES_ROOT / _pasta_para_url(url)
     pasta.mkdir(parents=True, exist_ok=True)
 
+    comando = [gallery_dl_exe, "-D", str(pasta), *_flags_de_autenticacao(url), url]
+
     try:
         resultado = subprocess.run(
-            [gallery_dl_exe, "-D", str(pasta), url],
+            comando,
             capture_output=True,
             text=True,
             timeout=DOWNLOAD_TIMEOUT_SEGUNDOS,
@@ -149,6 +165,12 @@ def baixar_galeria(url: str) -> str:
             (linha for linha in reversed(saida.strip().splitlines()) if linha.strip()),
             "erro desconhecido",
         )
+        if "login" in saida.lower():
+            return (
+                f"Não consegui baixar a galeria: {ultima_linha} — provavelmente os "
+                f"cookies do {SOFOS_GALLERY_DL_BROWSER} expiraram ou você não está "
+                "logado nesse site nesse navegador. Loga de novo e tenta outra vez."
+            )
         return f"Não consegui baixar a galeria: {ultima_linha}"
 
     # gallery-dl (sem flags de silêncio) imprime o caminho de cada arquivo

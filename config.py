@@ -50,3 +50,9 @@ SOFOS_VIDEOS_ROOT = Path(os.getenv("SOFOS_VIDEOS_ROOT", str(Path.home() / "Video
 # Mesma ideia, mas pra galeria.py (baixar fotos/galeria via gallery-dl) —
 # ex: Pictures/Instagram, Pictures/X.
 SOFOS_IMAGES_ROOT = Path(os.getenv("SOFOS_IMAGES_ROOT", str(Path.home() / "Pictures")))
+
+# Navegador de onde galeria.py pega os cookies pra sites que exigem login
+# (Instagram exige desde 2023, até em perfil público) — precisa estar
+# logado nesse navegador. "chrome" por ser o mais comum; troca no .env se
+# usar outro.
+SOFOS_GALLERY_DL_BROWSER = os.getenv("SOFOS_GALLERY_DL_BROWSER", "chrome")
