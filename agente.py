@@ -49,6 +49,17 @@ ARQUIVOS_EDITAVEIS = [
     "agente.py",
 ]
 
+# Testado na prática (pedido trivial de uma linha em widget.py, 984 linhas):
+# o modelo local, sobrecarregado pelo tamanho do arquivo, devolveu 21 linhas
+# com comentários tipo "# ... código existente" no lugar do resto, em vez de
+# reescrever tudo de verdade — silenciosamente destruiria 95% do arquivo se
+# aplicado sem checagem (o preview do widget mostra só as 30 primeiras
+# linhas, que pareceriam normais). RAZAO_MINIMA_TAMANHO_GERADO bloqueia esse
+# caso; o efeito colateral é recusar também uma exclusão legítima muito
+# grande de código — aceitável, o pedido pode ser refeito menor ou feito à
+# mão, contra o risco de perder o arquivo inteiro sem perceber.
+RAZAO_MINIMA_TAMANHO_GERADO = 0.7
+
 # Palavras que ativam o modo de auto-modificação
 GATILHOS_MODIFICACAO = [
     "adiciona", "adicione", "adicionar",
@@ -226,6 +237,16 @@ Código atualizado:"""
     )
 
     codigo_novo = _extrair_codigo_da_resposta(resposta["message"]["content"])
+
+    if len(codigo_novo) < len(codigo_atual) * RAZAO_MINIMA_TAMANHO_GERADO:
+        raise ValueError(
+            f"O código gerado para '{arquivo}' ficou muito menor que o original "
+            f"({len(codigo_novo)} contra {len(codigo_atual)} caracteres) — sinal de que o "
+            "modelo abreviou partes do arquivo (ex: comentários tipo '# ... código "
+            "existente') em vez de reescrever tudo de verdade. Não é seguro aplicar isso. "
+            "Tente um pedido menor e mais específico, ou edite esse trecho manualmente."
+        )
+
     print(f"  ✓ Código gerado ({len(codigo_novo)} caracteres)")
     return codigo_novo
 
