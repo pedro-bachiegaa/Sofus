@@ -1,10 +1,12 @@
 """Histórico de downloads (downloads.py/yt-dlp e galeria.py/gallery-dl) —
-guardado em db.py (tabela downloads) pra você conseguir responder "onde
-baixou isso" mesmo fora da janela de histórico de conversa recente.
+guardado em db.py (tabela downloads) pra responder "onde baixou isso" com
+certeza, mesmo fora da janela de histórico de conversa recente.
 
-Mesmo padrão de gating de consciencia.py: só entra no prompt de sistema
-quando a pergunta é mesmo sobre downloads passados — incluir sempre custaria
-tokens à toa em toda mensagem comum."""
+100% determinístico (mesmo motivo do Sala do Futuro/aprende que X em
+tarefas.py): testado na prática, um bloco de contexto SÓ pro modelo narrar
+não bastou — mesmo com "Você ainda não baixou nada" no prompt, o modelo
+inventou uma data e citou uma fonte de aprendizado que não tinha nada a ver.
+resolver_pergunta_downloads() responde direto, sem passar pelo modelo."""
 
 import re
 from datetime import datetime
@@ -41,17 +43,22 @@ def _formatar_arquivos(bruto: str) -> str:
     return ", ".join(nomes)
 
 
-def bloco_downloads_recentes() -> str:
+def _resposta_downloads_recentes() -> str:
     downloads = get_downloads_recentes()
     if not downloads:
-        return "Você ainda não baixou nenhum vídeo ou galeria."
+        return "Ainda não baixei nenhum vídeo ou galeria."
 
     linhas = [
-        f"- [{d['tipo']}] {d['site']}, {_formatar_data(d['created_at'])} — "
+        f"[{d['tipo']}] {d['site']}, {_formatar_data(d['created_at'])} — "
         f"{d['pasta']}: {_formatar_arquivos(d['arquivos'])}"
         for d in downloads
     ]
-    return (
-        "Últimos downloads que você fez (mais recente primeiro, use isso pra "
-        "responder onde algo foi baixado):\n" + "\n".join(linhas)
-    )
+    return "Últimos downloads que eu fiz (mais recente primeiro):\n" + "\n".join(linhas)
+
+
+def resolver_pergunta_downloads(texto: str) -> str | None:
+    """Se o texto pergunta sobre downloads passados, responde direto do
+    banco. Retorna None se não for sobre isso."""
+    if not eh_pergunta_sobre_downloads(texto):
+        return None
+    return _resposta_downloads_recentes()

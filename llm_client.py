@@ -10,7 +10,7 @@ from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from db import get_all_messages, save_message
 from downloads import eh_pedido_de_download, resolver_download
 from galeria import eh_pedido_de_galeria, resolver_galeria
-from historico import bloco_downloads_recentes, eh_pergunta_sobre_downloads
+from historico import resolver_pergunta_downloads
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -218,17 +218,18 @@ def _status_payload(tool_name: str, arguments: dict | None = None) -> str:
 
 
 def _build_system_message(user_message: str = "") -> dict:
-    # bloco_arquitetura e bloco_downloads_recentes só entram quando a
-    # pergunta é mesmo sobre isso — incluir sempre custa tokens extras de
-    # processamento em toda mensagem (mesmo um "bom dia"), pesando a
-    # latência na CPU à toa.
+    # bloco_arquitetura só entra quando a pergunta é sobre o próprio Sofos —
+    # incluir sempre custa tokens extras de processamento em toda mensagem
+    # (mesmo um "bom dia"), pesando a latência na CPU à toa. Pergunta sobre
+    # downloads passados não usa esse mecanismo — ver resolver_pergunta_downloads,
+    # respondida direto do banco antes de chegar aqui (testado: um bloco de
+    # contexto não bastou, o modelo inventou detalhes por cima).
     arquitetura = f"\n\n{bloco_arquitetura()}" if eh_pergunta_sobre_si(user_message) else ""
-    downloads = f"\n\n{bloco_downloads_recentes()}" if eh_pergunta_sobre_downloads(user_message) else ""
     return {
         "role": "system",
         "content": (
             f"{IDENTITY_PROMPT}\n\n{bloco_data_hora()}\n\n{get_memory_block()}"
-            f"\n\n{bloco_aprendizados()}{arquitetura}{downloads}"
+            f"\n\n{bloco_aprendizados()}{arquitetura}"
         ),
     }
 
@@ -395,6 +396,16 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         full_reply_parts.append(reply_text)
         yield ("text", reply_text)
         save_message("assistant", reply_text)
+        return
+
+    # "onde baixou/cadê o vídeo" também nunca passa pelo modelo — testado na
+    # prática: mesmo com o histórico real no prompt, o modelo inventou uma
+    # data e uma fonte que não existiam. Responde direto do banco.
+    resposta_downloads = resolver_pergunta_downloads(user_message)
+    if resposta_downloads is not None:
+        full_reply_parts.append(resposta_downloads)
+        yield ("text", resposta_downloads)
+        save_message("assistant", resposta_downloads)
         return
 
     # "baixa/baixe <url>" (vídeo ou galeria) não passa por eh_pedido_de_tarefa

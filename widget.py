@@ -35,7 +35,7 @@ import agente
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from downloads import eh_pedido_de_download, resolver_download
 from galeria import eh_pedido_de_galeria, resolver_galeria
-from historico import bloco_downloads_recentes, eh_pergunta_sobre_downloads
+from historico import eh_pergunta_sobre_downloads, resolver_pergunta_downloads
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -533,6 +533,18 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2e: Pergunta sobre downloads passados ─────
+        # Checado antes do Ollama de propósito — testado na prática, um
+        # bloco de contexto sozinho não bastou pro modelo não inventar
+        # detalhes (data e fonte falsas). Resposta direto do banco.
+        if eh_pergunta_sobre_downloads(texto):
+            threading.Thread(
+                target=self._executar_pergunta_downloads,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 3: Tarefa (arquivo, script, navegador) ────
         # Checado ANTES do clique: "abre X" também bate no detector de
         # clique (clique.py), mas um alvo conhecido (arquivo/site/Sala do
@@ -664,6 +676,10 @@ class JanelaFlutuante:
             self._executar_galeria(texto)
             return
 
+        if eh_pergunta_sobre_downloads(texto):
+            self._executar_pergunta_downloads(texto)
+            return
+
         if eh_pedido_de_tarefa(texto):
             self._executar_tarefa(texto)
             return
@@ -687,17 +703,18 @@ class JanelaFlutuante:
 
         try:
             cliente = ollama.Client(host=OLLAMA_HOST)
-            # bloco_arquitetura/bloco_downloads_recentes só entram quando a
-            # pergunta é mesmo sobre isso — incluir sempre pesava tokens
-            # extras em toda mensagem (mesmo um "bom dia"), latência real na CPU.
+            # bloco_arquitetura só entra quando a pergunta é sobre o próprio
+            # Sofos — incluir sempre pesava tokens extras em toda mensagem
+            # (mesmo um "bom dia"), latência real na CPU. Pergunta sobre
+            # downloads passados nem chega aqui — ver Caso 2e mais acima
+            # (resolvida direto do banco, sem passar pelo modelo).
             arquitetura = f"\n\n{bloco_arquitetura()}" if eh_pergunta_sobre_si(pergunta) else ""
-            downloads = f"\n\n{bloco_downloads_recentes()}" if eh_pergunta_sobre_downloads(pergunta) else ""
             mensagens = [
                 {
                     "role": "system",
                     "content": (
                         f"{IDENTITY_PROMPT_WIDGET}\n\n{bloco_data_hora()}\n\n"
-                        f"{bloco_aprendizados()}{arquitetura}{downloads}"
+                        f"{bloco_aprendizados()}{arquitetura}"
                     ),
                 },
                 {"role": "user", "content": pergunta},
@@ -954,6 +971,25 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao baixar galeria: {e}\n\n")
             self._atualizar_status("Erro ao baixar galeria.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_pergunta_downloads(self, texto: str):
+        """Responde "onde baixou"/"cadê" direto do banco (historico.py) —
+        determinístico, sem passar pelo Ollama. Testado: um bloco de
+        contexto sozinho não bastou, o modelo inventava detalhes por cima."""
+        self._atualizar_status("Consultando downloads...")
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_pergunta_downloads(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar downloads: {e}\n\n")
+            self._atualizar_status("Erro.")
         finally:
             self._habilitar_botoes()
 
