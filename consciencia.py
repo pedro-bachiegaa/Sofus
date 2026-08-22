@@ -62,6 +62,10 @@ arquivo específico, você pode lê-lo de verdade com read_file):
 - executaveis.py: acha yt-dlp/ffmpeg/gallery-dl no disco mesmo se o PATH
   desse processo estiver desatualizado (um `winget install` só atualiza
   janelas/processos novos, e você pode ficar rodando por dias).
+- historico.py: guarda em banco (db.py) onde cada download (vídeo ou
+  galeria) foi parar — se o Pedro perguntar "onde baixou"/"cadê" algo, essa
+  informação entra no seu contexto pra você responder de verdade, mesmo
+  fora da janela de histórico de conversa recente.
 - knowledge.py: sua base de conhecimento permanente (artigos da Wikipédia
   que você já estudou).
 - memory.py e db.py: fatos que você guarda quando o Pedro pede ("lembre

@@ -115,3 +115,49 @@ def log_access(identity: str, source_ip: str | None, action: str, detail: str, s
     )
     conn.commit()
     conn.close()
+
+
+def init_downloads_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS downloads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tipo TEXT NOT NULL,
+            site TEXT NOT NULL,
+            url TEXT NOT NULL,
+            pasta TEXT NOT NULL,
+            arquivos TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def registrar_download(tipo: str, site: str, url: str, pasta: str, arquivos: list[str]) -> None:
+    """tipo: "vídeo" ou "galeria". pasta: caminho relativo mostrado ao
+    usuário (ex: "Videos/YouTube"). arquivos: nomes dos arquivos baixados
+    nessa chamada. init_downloads_db() é chamado aqui (não só uma vez no
+    app.py) porque widget.py roda sozinho, sem passar pela inicialização
+    do servidor."""
+    init_downloads_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO downloads (tipo, site, url, pasta, arquivos, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (tipo, site, url, pasta, "\n".join(arquivos), _now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_downloads_recentes(limite: int = 15) -> list[dict]:
+    init_downloads_db()  # pode ser a primeira chamada da sessão, antes de qualquer download real
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT tipo, site, pasta, arquivos, created_at FROM downloads ORDER BY id DESC LIMIT ?",
+        (limite,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]

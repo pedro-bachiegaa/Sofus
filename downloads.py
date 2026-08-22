@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from config import SOFOS_VIDEOS_ROOT
+from db import registrar_download
 from executaveis import localizar_executavel
 from galeria import ALVO_GALERIA
 
@@ -120,18 +121,21 @@ def baixar_video(url: str) -> str:
         return f"Não consegui baixar o vídeo: {ultima_linha}"
 
     nome_arquivo = _extrair_nome_arquivo(saida)
+    pasta_relativa = f"Videos/{pasta.name}"
+    registrar_download("vídeo", pasta.name, url, pasta_relativa, [nome_arquivo] if nome_arquivo else [])
+
     if not nome_arquivo:
-        return f"Baixei o vídeo em Videos/{pasta.name}."
+        return f"Baixei o vídeo em {pasta_relativa}."
 
     if _NOME_NAO_MESCLADO_PATTERN.search(nome_arquivo):
         aviso_ffmpeg = "" if ffmpeg_exe else " (não achei o ffmpeg instalado)"
         return (
-            f"Baixei '{nome_arquivo}' em Videos/{pasta.name}, mas parece que só "
+            f"Baixei '{nome_arquivo}' em {pasta_relativa}, mas parece que só "
             f"veio uma parte (vídeo ou áudio, não os dois juntos){aviso_ffmpeg} — "
             "confere o arquivo antes de assumir que está completo."
         )
 
-    return f"Baixei '{nome_arquivo}' em Videos/{pasta.name}."
+    return f"Baixei '{nome_arquivo}' em {pasta_relativa}."
 
 
 def resolver_download(texto: str, status_cb=lambda msg: None) -> str | None:

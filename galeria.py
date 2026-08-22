@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from config import SOFOS_GALLERY_DL_BROWSER, SOFOS_GALLERY_DL_COOKIES_FILE, SOFOS_IMAGES_ROOT
+from db import registrar_download
 from executaveis import localizar_executavel
 
 DOWNLOAD_TIMEOUT_SEGUNDOS = 300
@@ -242,7 +243,10 @@ def baixar_galeria(url: str) -> str:
     if not ffmpeg_exe and any(_PAR_DASH_PATTERN.match(nome) for nome in novos):
         aviso = " (alguns vieram com vídeo e áudio separados — não achei o ffmpeg pra juntar)"
 
-    return f"Baixei {len(novos)} arquivo(s) em Pictures/{pasta.name}{aviso}."
+    pasta_relativa = f"Pictures/{pasta.name}"
+    registrar_download("galeria", pasta.name, url, pasta_relativa, sorted(novos))
+
+    return f"Baixei {len(novos)} arquivo(s) em {pasta_relativa}{aviso}."
 
 
 def resolver_galeria(texto: str, status_cb=lambda msg: None) -> str | None:

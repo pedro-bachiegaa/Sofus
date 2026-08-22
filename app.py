@@ -5,7 +5,16 @@ from pydantic import BaseModel
 
 from auth import create_session, init_auth_db, require_auth, verify_pin
 from config import OLLAMA_MODEL
-from db import count_memories, count_messages, get_all_messages, init_access_log_db, init_db, log_access, save_message
+from db import (
+    count_memories,
+    count_messages,
+    get_all_messages,
+    init_access_log_db,
+    init_db,
+    init_downloads_db,
+    log_access,
+    save_message,
+)
 from knowledge import count_knowledge_chunks, init_knowledge_db
 from llm_client import is_model_online, stream_reply
 from memory import remember_fact
@@ -17,6 +26,7 @@ init_db()
 init_knowledge_db()
 init_auth_db()
 init_access_log_db()
+init_downloads_db()
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 

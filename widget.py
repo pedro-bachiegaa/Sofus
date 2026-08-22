@@ -35,6 +35,7 @@ import agente
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from downloads import eh_pedido_de_download, resolver_download
 from galeria import eh_pedido_de_galeria, resolver_galeria
+from historico import bloco_downloads_recentes, eh_pergunta_sobre_downloads
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -686,16 +687,17 @@ class JanelaFlutuante:
 
         try:
             cliente = ollama.Client(host=OLLAMA_HOST)
-            # bloco_arquitetura só entra quando a pergunta é sobre o próprio
-            # Sofos — incluir sempre pesava ~400 tokens extras em toda
-            # mensagem (mesmo um "bom dia"), latência real na CPU.
+            # bloco_arquitetura/bloco_downloads_recentes só entram quando a
+            # pergunta é mesmo sobre isso — incluir sempre pesava tokens
+            # extras em toda mensagem (mesmo um "bom dia"), latência real na CPU.
             arquitetura = f"\n\n{bloco_arquitetura()}" if eh_pergunta_sobre_si(pergunta) else ""
+            downloads = f"\n\n{bloco_downloads_recentes()}" if eh_pergunta_sobre_downloads(pergunta) else ""
             mensagens = [
                 {
                     "role": "system",
                     "content": (
                         f"{IDENTITY_PROMPT_WIDGET}\n\n{bloco_data_hora()}\n\n"
-                        f"{bloco_aprendizados()}{arquitetura}"
+                        f"{bloco_aprendizados()}{arquitetura}{downloads}"
                     ),
                 },
                 {"role": "user", "content": pergunta},
