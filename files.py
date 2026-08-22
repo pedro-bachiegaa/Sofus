@@ -13,7 +13,7 @@ import sys
 import webbrowser
 from pathlib import Path
 
-from config import SOFOS_FILES_ROOT
+from config import SOFOS_DOWNLOADS_ROOT, SOFOS_FILES_ROOT
 
 MAX_LIST_ENTRIES = 200
 MAX_OUTPUT_CHARS = 8000
@@ -26,13 +26,27 @@ _RUNNERS = {
     ".ps1": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
 }
 
+# Downloads lives outside SOFOS_FILES_ROOT (see config.py) but is still
+# fair game — reachable through the "Downloads/..." alias, and included as
+# a second root in buscar_arquivo's search.
+_EXTRA_ROOTS = {"downloads": SOFOS_DOWNLOADS_ROOT}
+
 
 def _resolve(relative_path: str) -> Path:
-    """Raises ValueError for anything that would escape SOFOS_FILES_ROOT
-    (e.g. "..", an absolute path elsewhere) — every tool below calls this
-    before touching disk."""
-    candidate = (SOFOS_FILES_ROOT / relative_path).resolve()
-    if candidate != SOFOS_FILES_ROOT and SOFOS_FILES_ROOT not in candidate.parents:
+    """Raises ValueError for anything that would escape an allowed root
+    (SOFOS_FILES_ROOT, or an _EXTRA_ROOTS alias like "Downloads/...") —
+    every tool below calls this before touching disk."""
+    relative_path = relative_path.strip().strip("/\\")
+    parts = Path(relative_path).parts if relative_path else ()
+
+    if parts and parts[0].lower() in _EXTRA_ROOTS:
+        root = _EXTRA_ROOTS[parts[0].lower()]
+        candidate = (root / Path(*parts[1:])).resolve() if len(parts) > 1 else root.resolve()
+    else:
+        root = SOFOS_FILES_ROOT
+        candidate = (root / relative_path).resolve()
+
+    if candidate != root and root not in candidate.parents:
         raise ValueError(f"Caminho fora da pasta permitida: {relative_path}")
     return candidate
 
@@ -124,20 +138,30 @@ def buscar_arquivo(nome: str) -> str:
     varridos = 0
     limite_atingido = False
 
-    for raiz, pastas, arquivos in os.walk(SOFOS_FILES_ROOT):
-        pastas[:] = [p for p in pastas if p not in _PASTAS_IGNORADAS_BUSCA and not p.startswith(".")]
-        for arquivo in arquivos:
-            varridos += 1
-            if varridos > LIMITE_ARQUIVOS_VARRIDOS_BUSCA:
-                limite_atingido = True
-                break
-            if nome_lower in arquivo.lower():
-                relativo = Path(raiz).joinpath(arquivo).relative_to(SOFOS_FILES_ROOT)
-                encontrados.append(str(relativo))
-                if len(encontrados) >= MAX_RESULTADOS_BUSCA:
-                    break
+    # Raiz principal (OneDrive) sem prefixo, raízes extras (ex: Downloads
+    # real do Windows) com o alias como prefixo do caminho relativo.
+    raizes = [(SOFOS_FILES_ROOT, "")] + [(r, alias.capitalize()) for alias, r in _EXTRA_ROOTS.items()]
+
+    for raiz_base, prefixo in raizes:
         if limite_atingido or len(encontrados) >= MAX_RESULTADOS_BUSCA:
             break
+        if not raiz_base.exists():
+            continue
+        for raiz, pastas, arquivos in os.walk(raiz_base):
+            pastas[:] = [p for p in pastas if p not in _PASTAS_IGNORADAS_BUSCA and not p.startswith(".")]
+            for arquivo in arquivos:
+                varridos += 1
+                if varridos > LIMITE_ARQUIVOS_VARRIDOS_BUSCA:
+                    limite_atingido = True
+                    break
+                if nome_lower in arquivo.lower():
+                    relativo = Path(raiz).joinpath(arquivo).relative_to(raiz_base)
+                    caminho = str(Path(prefixo) / relativo) if prefixo else str(relativo)
+                    encontrados.append(caminho)
+                    if len(encontrados) >= MAX_RESULTADOS_BUSCA:
+                        break
+            if limite_atingido or len(encontrados) >= MAX_RESULTADOS_BUSCA:
+                break
 
     if not encontrados:
         return f"Não encontrei nenhum arquivo com '{nome}' no nome."
