@@ -14,6 +14,26 @@ Escrito à mão (não gerado a partir do código a cada boot) — como qualquer
 resumo, pode ficar desatualizado se o projeto mudar de forma; revise aqui
 também ao adicionar/remover módulos ou mudar uma convenção estrutural."""
 
+import re
+
+# RESUMO_ARQUITETURA só entra no prompt de sistema quando a pergunta é
+# mesmo sobre o próprio Sofos — incluir sempre pesava ~400 tokens extras de
+# processamento em toda mensagem (mesmo um "bom dia"), na CPU isso é
+# latência real e o Pedro sentiu. Mesma lógica de VERBO_TAREFA/ALVO_TAREFA
+# em tarefas.py: um pré-filtro barato decide se vale a pena antes de gastar
+# o prompt maior.
+_PERGUNTA_SOBRE_SI_PATTERN = re.compile(
+    r"\b(arquitetura|c[oó]digo[- ]fonte|seu c[oó]digo|c[oó]digo do sofos|"
+    r"como (voc[eê]|vc|tu) funciona|como funciona (voc[eê]|vc|isso|essa parte)|"
+    r"quais (ferramentas|m[oó]dulos|arquivos)|o que (?:voc[eê]|vc )?"
+    r"(?:sabe fazer|consegue fazer)|arquivo [\w.]+\.py)\b",
+    re.IGNORECASE,
+)
+
+
+def eh_pergunta_sobre_si(texto: str) -> bool:
+    return bool(_PERGUNTA_SOBRE_SI_PATTERN.search(texto))
+
 RESUMO_ARQUITETURA = """Sua própria arquitetura, resumida (você é este código \
 Python, na pasta Documentos/IA — se o Pedro quiser mais detalhe de um \
 arquivo específico, você pode lê-lo de verdade com read_file):
@@ -28,8 +48,10 @@ arquivo específico, você pode lê-lo de verdade com read_file):
 - files.py: suas ferramentas de arquivo (listar, ler, abrir, rodar script,
   buscar) — nunca saem da pasta OneDrive do Pedro, nunca criam/editam nada.
 - downloads.py: baixa vídeo de uma URL (Instagram, YouTube, TikTok...) via
-  yt-dlp, salvando em Videos/<Site> — dispara sozinho quando o texto tem
-  "baixa"/"baixe"/"baixar" junto de um link, sem passar por você decidir.
+  yt-dlp (esse é o nome certo — NÃO confunda com "youtube-dl", que é um
+  projeto antigo e diferente), salvando em Videos/<Site> — dispara sozinho
+  quando o texto tem "baixa"/"baixe"/"baixar" junto de um link, sem passar
+  por você decidir.
 - knowledge.py: sua base de conhecimento permanente (artigos da Wikipédia
   que você já estudou).
 - memory.py e db.py: fatos que você guarda quando o Pedro pede ("lembre

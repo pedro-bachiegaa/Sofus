@@ -6,7 +6,7 @@ from typing import Iterator
 import ollama
 
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
-from consciencia import bloco_arquitetura
+from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from db import get_all_messages, save_message
 from downloads import eh_pedido_de_download, resolver_download
 from files import (
@@ -214,12 +214,16 @@ def _status_payload(tool_name: str, arguments: dict | None = None) -> str:
     return json.dumps({"tool": tool_name, "detail": detail})
 
 
-def _build_system_message() -> dict:
+def _build_system_message(user_message: str = "") -> dict:
+    # bloco_arquitetura só entra quando a pergunta é sobre o próprio Sofos —
+    # incluir sempre custava ~400 tokens extras de processamento em toda
+    # mensagem (mesmo um "bom dia"), pesando a latência na CPU à toa.
+    arquitetura = f"\n\n{bloco_arquitetura()}" if eh_pergunta_sobre_si(user_message) else ""
     return {
         "role": "system",
         "content": (
             f"{IDENTITY_PROMPT}\n\n{bloco_data_hora()}\n\n{get_memory_block()}"
-            f"\n\n{bloco_aprendizados()}\n\n{bloco_arquitetura()}"
+            f"\n\n{bloco_aprendizados()}{arquitetura}"
         ),
     }
 
@@ -341,7 +345,7 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     """Yields (kind, value) pairs: ("text", chunk) or ("status", tool_name)."""
     save_message("user", user_message)
     recent_history = get_all_messages()[-HISTORY_LIMIT:]
-    system_message = _build_system_message()
+    system_message = _build_system_message(user_message)
     turn_tools = list(ALL_TOOLS)
 
     full_reply_parts: list[str] = []

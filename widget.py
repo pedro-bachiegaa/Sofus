@@ -32,7 +32,7 @@ from dotenv import load_dotenv
 import vision
 import clique
 import agente
-from consciencia import bloco_arquitetura
+from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from downloads import eh_pedido_de_download, resolver_download
 from files import (
     BUSCAR_ARQUIVO_TOOL,
@@ -672,12 +672,16 @@ class JanelaFlutuante:
 
         try:
             cliente = ollama.Client(host=OLLAMA_HOST)
+            # bloco_arquitetura só entra quando a pergunta é sobre o próprio
+            # Sofos — incluir sempre pesava ~400 tokens extras em toda
+            # mensagem (mesmo um "bom dia"), latência real na CPU.
+            arquitetura = f"\n\n{bloco_arquitetura()}" if eh_pergunta_sobre_si(pergunta) else ""
             mensagens = [
                 {
                     "role": "system",
                     "content": (
                         f"{IDENTITY_PROMPT_WIDGET}\n\n{bloco_data_hora()}\n\n"
-                        f"{bloco_aprendizados()}\n\n{bloco_arquitetura()}"
+                        f"{bloco_aprendizados()}{arquitetura}"
                     ),
                 },
                 {"role": "user", "content": pergunta},
