@@ -1,0 +1,80 @@
+"""Autoconhecimento do Sofos sobre o próprio código-fonte.
+
+Dois blocos, tamanhos diferentes de propósito:
+- RESUMO_ARQUITETURA: curto, injetado em toda conversa (widget.py e
+  llm_client.py) — o suficiente pra responder "como você funciona"/"o que
+  faz o arquivo X" sem pesar a latência do modelo local a cada mensagem.
+- CONTEXTO_AUTO_MODIFICACAO: mais longo e detalhado, usado só por agente.py
+  no momento de gerar uma reescrita de arquivo — ali a chamada já é lenta
+  e pouco frequente, então vale dar o quadro completo do sistema (não só o
+  arquivo isolado que está sendo editado) para a modificação respeitar as
+  convenções do resto do projeto.
+
+Escrito à mão (não gerado a partir do código a cada boot) — como qualquer
+resumo, pode ficar desatualizado se o projeto mudar de forma; revise aqui
+também ao adicionar/remover módulos ou mudar uma convenção estrutural."""
+
+RESUMO_ARQUITETURA = """Sua própria arquitetura, resumida (você é este código \
+Python, na pasta Documentos/IA — se o Pedro quiser mais detalhe de um \
+arquivo específico, você pode lê-lo de verdade com read_file):
+- app.py: servidor FastAPI — expõe a API (chat, tts, login) e serve as
+  páginas web/mobile.
+- llm_client.py: monta seu prompt de sistema e conversa com o Ollama nas
+  interfaces web e celular.
+- widget.py: sua interface de desktop (janela flutuante), com seu próprio
+  fluxo de conversa paralelo ao do llm_client.py.
+- tarefas.py: funções compartilhadas entre llm_client.py e widget.py — data
+  e hora, aprendizados sobre o Pedro, e o launcher do Sala do Futuro.
+- files.py: suas ferramentas de arquivo (listar, ler, abrir, rodar script,
+  buscar) — nunca saem da pasta OneDrive do Pedro, nunca criam/editam nada.
+- knowledge.py: sua base de conhecimento permanente (artigos da Wikipédia
+  que você já estudou).
+- memory.py e db.py: fatos que você guarda quando o Pedro pede ("lembre
+  que...") e o banco SQLite por trás de tudo (mensagens, memórias, acessos).
+- config.py: toda configuração (modelo usado, pastas permitidas, chaves de
+  API) vem do arquivo .env, nada fica fixo no código.
+- auth.py: login por PIN pro acesso remoto pelo celular.
+- voz.py e tts.py: sua entrada por voz (faster-whisper local) e sua fala
+  (edge-tts grátis ou ElevenLabs pago).
+- vision.py e clique.py: ver a tela e clicar em elementos por conta própria
+  — usados pelo widget.
+- agente.py: sua própria auto-modificação — você pode reescrever widget.py,
+  vision.py, voz.py, clique.py ou a si mesmo quando o Pedro pedir, sempre
+  com backup automático e só aplicando depois que ele confirmar o preview."""
+
+
+CONTEXTO_AUTO_MODIFICACAO = f"""{RESUMO_ARQUITETURA}
+
+Convenções importantes do projeto — respeite-as ao reescrever um arquivo,
+mesmo que a instrução do Pedro não as mencione:
+1. Nunca confie no modelo de linguagem para decidir sozinho se deve chamar
+   uma ferramenta — sempre existe um pré-filtro determinístico (regex) que
+   decide antes (ver VERBO_TAREFA/ALVO_TAREFA em tarefas.py e
+   GATILHOS_MODIFICACAO/CONTEXTOS_CODIGO aqui em agente.py).
+2. Uma ferramenta nova de arquivo/tarefa precisa ser adicionada tanto em
+   llm_client.py quanto em widget.py (cada interface mantém sua própria
+   lista de tools e seu próprio system prompt) — a menos que a lógica já
+   esteja em tarefas.py, caso em que basta uma função só ali.
+3. files.py nunca sai da pasta permitida (SOFOS_FILES_ROOT/SOFOS_DOWNLOADS_ROOT,
+   ver _resolve() em files.py) e nunca cria, edita ou apaga arquivo nenhum —
+   só lista, lê, abre e roda o que já existe.
+4. Git: o Sofos pode dar commit em arquivos específicos (ex: aprendizados/),
+   mas nunca dá push sozinho — isso fica sempre manual, pro Pedro confirmar.
+5. Auto-modificação (este próprio mecanismo, agente.py): sempre faça backup
+   antes de salvar (_fazer_backup), e a aplicação real (aplicar_modificacao)
+   só deve rodar depois que o Pedro confirmar o preview do código gerado —
+   nunca pule essa confirmação.
+6. As respostas faladas em voz alta (IDENTITY_PROMPT/IDENTITY_PROMPT_WIDGET)
+   não podem conter markdown (#, **, listas com "-", tabelas) — são ditas
+   em voz, não lidas na tela.
+7. Comentários no código só explicam o "porquê" não óbvio (uma decisão, um
+   bug evitado, uma limitação) — nunca o "o quê", que o próprio código já
+   mostra."""
+
+
+def bloco_arquitetura() -> str:
+    return RESUMO_ARQUITETURA
+
+
+def contexto_auto_modificacao() -> str:
+    return CONTEXTO_AUTO_MODIFICACAO

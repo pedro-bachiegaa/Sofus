@@ -32,6 +32,7 @@ from dotenv import load_dotenv
 import vision
 import clique
 import agente
+from consciencia import bloco_arquitetura
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -656,7 +657,13 @@ class JanelaFlutuante:
         try:
             cliente = ollama.Client(host=OLLAMA_HOST)
             mensagens = [
-                {"role": "system", "content": f"{IDENTITY_PROMPT_WIDGET}\n\n{bloco_data_hora()}\n\n{bloco_aprendizados()}"},
+                {
+                    "role": "system",
+                    "content": (
+                        f"{IDENTITY_PROMPT_WIDGET}\n\n{bloco_data_hora()}\n\n"
+                        f"{bloco_aprendizados()}\n\n{bloco_arquitetura()}"
+                    ),
+                },
                 {"role": "user", "content": pergunta},
             ]
             resposta = cliente.chat(

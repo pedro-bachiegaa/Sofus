@@ -25,6 +25,8 @@ from datetime import datetime
 import ollama
 from dotenv import load_dotenv
 
+from consciencia import contexto_auto_modificacao
+
 load_dotenv()
 
 # ── Configurações ─────────────────────────────────────────
@@ -191,7 +193,12 @@ def gerar_modificacao(instrucao: str, arquivo: str = "widget.py") -> str:
     print(f"  🤖 Gerando modificação com {MODELO_TEXTO}...")
 
     # Prompt para o modelo de linguagem
-    prompt = f"""Você é um especialista em Python. Sua tarefa é modificar um código existente.
+    prompt = f"""Você é um especialista em Python modificando o código do Sofos —
+não um arquivo Python qualquer, mas uma peça de um sistema maior. Antes do
+código, aqui está como o resto do sistema funciona, para a modificação não
+quebrar uma convenção usada nos outros arquivos:
+
+{contexto_auto_modificacao()}
 
 CÓDIGO ATUAL ({arquivo}):
 ```python
@@ -205,8 +212,9 @@ REGRAS IMPORTANTES:
 1. Retorne APENAS o código Python completo e atualizado
 2. Mantenha TODA a lógica existente que não foi pedido para mudar
 3. Apenas adicione/modifique o que foi pedido na instrução
-4. NÃO explique, NÃO adicione comentários extras, apenas o código
-5. O código deve ser funcional e sem erros de sintaxe
+4. Respeite as convenções do projeto listadas acima
+5. NÃO explique, NÃO adicione comentários extras, apenas o código
+6. O código deve ser funcional e sem erros de sintaxe
 
 Código atualizado:"""
 

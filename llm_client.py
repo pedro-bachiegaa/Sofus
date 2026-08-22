@@ -6,6 +6,7 @@ from typing import Iterator
 import ollama
 
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
+from consciencia import bloco_arquitetura
 from db import get_all_messages, save_message
 from files import (
     BUSCAR_ARQUIVO_TOOL,
@@ -210,7 +211,10 @@ def _status_payload(tool_name: str, arguments: dict | None = None) -> str:
 def _build_system_message() -> dict:
     return {
         "role": "system",
-        "content": f"{IDENTITY_PROMPT}\n\n{bloco_data_hora()}\n\n{get_memory_block()}\n\n{bloco_aprendizados()}",
+        "content": (
+            f"{IDENTITY_PROMPT}\n\n{bloco_data_hora()}\n\n{get_memory_block()}"
+            f"\n\n{bloco_aprendizados()}\n\n{bloco_arquitetura()}"
+        ),
     }
 
 
