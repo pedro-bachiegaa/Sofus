@@ -126,6 +126,44 @@ def eh_pedido_de_galeria(texto: str) -> bool:
 _DOMINIOS_QUE_EXIGEM_LOGIN = {"instagram.com"}
 
 
+# gallery-dl entrega vídeo do Instagram (destaques/stories em vídeo, não só
+# foto) como pares separados de vídeo/áudio (ex:
+# "123.fdash-456v.mp4" + "123.fdash-789a.m4a") SEM mesclar — diferente do
+# yt-dlp, essa é uma limitação conhecida do gallery-dl (confirmado:
+# issue #7581 no repositório). Detecta o par pelo prefixo antes de
+# ".fdash-" e junta na mão com ffmpeg.
+_PAR_DASH_PATTERN = re.compile(r"^(?P<base>.+)\.fdash-\d+(?P<tipo>[av])\.(?P<ext>\w+)$")
+
+
+def _mesclar_pares_dash(pasta: Path, ffmpeg_exe: str) -> None:
+    if not ffmpeg_exe:
+        return
+
+    grupos: dict[str, dict[str, Path]] = {}
+    for arquivo in pasta.iterdir():
+        m = _PAR_DASH_PATTERN.match(arquivo.name)
+        if m:
+            grupos.setdefault(m.group("base"), {})[m.group("tipo")] = arquivo
+
+    for base, partes in grupos.items():
+        video, audio = partes.get("v"), partes.get("a")
+        if not (video and audio):
+            continue
+        destino = pasta / f"{base}.mp4"
+        try:
+            resultado = subprocess.run(
+                [ffmpeg_exe, "-y", "-i", str(video), "-i", str(audio), "-c", "copy", str(destino)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except Exception:
+            continue
+        if resultado.returncode == 0 and destino.exists():
+            video.unlink(missing_ok=True)
+            audio.unlink(missing_ok=True)
+
+
 def _flags_de_autenticacao(url: str) -> list[str]:
     dominio = urlparse(url).netloc.lower().removeprefix("www.")
     if dominio not in _DOMINIOS_QUE_EXIGEM_LOGIN:
@@ -151,6 +189,7 @@ def baixar_galeria(url: str) -> str:
 
     pasta = SOFOS_IMAGES_ROOT / _pasta_para_url(url)
     pasta.mkdir(parents=True, exist_ok=True)
+    antes = {p.name for p in pasta.iterdir() if p.is_file()}
 
     comando = [gallery_dl_exe, "-D", str(pasta), *_flags_de_autenticacao(url), url]
 
@@ -187,18 +226,23 @@ def baixar_galeria(url: str) -> str:
             )
         return f"Não consegui baixar a galeria: {ultima_linha}"
 
-    # gallery-dl (sem flags de silêncio) imprime o caminho de cada arquivo
-    # baixado, um por linha — conta essas linhas como uma estimativa de
-    # quantidade. Não testado ainda contra a saída real (diferente do
-    # yt-dlp, que já testei linha por linha) — se o formato não bater, essa
-    # contagem some e cai no fallback genérico abaixo.
-    linhas_arquivo = [
-        linha for linha in saida.strip().splitlines()
-        if linha.strip() and not linha.startswith(("[", "#"))
-    ]
-    if linhas_arquivo:
-        return f"Baixei {len(linhas_arquivo)} arquivo(s) em Pictures/{pasta.name}."
-    return f"Baixei a galeria em Pictures/{pasta.name}."
+    ffmpeg_exe = localizar_executavel("ffmpeg")
+    _mesclar_pares_dash(pasta, ffmpeg_exe)
+
+    # Diff real do disco em vez de parsear a saída do gallery-dl (o
+    # parsing por linha se mostrou não confiável na prática — contou 3
+    # quando na verdade tinham vindo 6 arquivos). Depois do merge acima,
+    # essa contagem já reflete os vídeos juntados, não as partes soltas.
+    depois = {p.name for p in pasta.iterdir() if p.is_file()}
+    novos = depois - antes
+    if not novos:
+        return f"Rodou sem erro, mas não achei arquivo novo em Pictures/{pasta.name} — pode já ter baixado isso antes."
+
+    aviso = ""
+    if not ffmpeg_exe and any(_PAR_DASH_PATTERN.match(nome) for nome in novos):
+        aviso = " (alguns vieram com vídeo e áudio separados — não achei o ffmpeg pra juntar)"
+
+    return f"Baixei {len(novos)} arquivo(s) em Pictures/{pasta.name}{aviso}."
 
 
 def resolver_galeria(texto: str, status_cb=lambda msg: None) -> str | None:
