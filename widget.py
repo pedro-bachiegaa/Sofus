@@ -927,8 +927,20 @@ class JanelaFlutuante:
 
     # ── Utilitários ────────────────────────────────────────
 
+    def _print_console(self, texto: str):
+        """Espelha no console (PowerShell) o que aparece na janela — antes
+        só a voz tinha isso (via os prints de voz.py), texto digitado ficava
+        só na janela flutuante. try/except porque o console do Windows pode
+        não ser UTF-8 (cp1252/cp437) e travar num emoji derrubaria o widget
+        inteiro por causa de uma linha de log."""
+        try:
+            print(texto, end="" if texto.endswith("\n") else "\n")
+        except UnicodeEncodeError:
+            print(texto.encode("ascii", errors="replace").decode("ascii"), end="")
+
     def _mostrar(self, estilo: str, texto: str):
         """Adiciona texto na área de saída com estilo de cor."""
+        self._print_console(texto)
         self.raiz.after(0, self._mostrar_ts, estilo, texto)
 
     def _mostrar_ts(self, estilo: str, texto: str):
@@ -939,6 +951,7 @@ class JanelaFlutuante:
         self.saida.configure(state="disabled")
 
     def _atualizar_status(self, texto: str):
+        self._print_console(f"[status] {texto}")
         self.raiz.after(0, self.status.configure, {"text": texto})
 
     def _desabilitar_botoes(self):
