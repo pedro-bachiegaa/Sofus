@@ -56,3 +56,9 @@ SOFOS_IMAGES_ROOT = Path(os.getenv("SOFOS_IMAGES_ROOT", str(Path.home() / "Pictu
 # logado nesse navegador. "chrome" por ser o mais comum; troca no .env se
 # usar outro.
 SOFOS_GALLERY_DL_BROWSER = os.getenv("SOFOS_GALLERY_DL_BROWSER", "chrome")
+
+# Alternativa a ler cookies do navegador ao vivo (frágil — Chrome moderno
+# costuma falhar em descriptografar, aberto ou fechado): caminho pra um
+# cookies.txt exportado manualmente (ex: extensão "Get cookies.txt
+# LOCALLY"). Vazio por padrão — só é usado se o arquivo existir de verdade.
+SOFOS_GALLERY_DL_COOKIES_FILE = os.getenv("SOFOS_GALLERY_DL_COOKIES_FILE", "")

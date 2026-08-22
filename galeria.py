@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
 
-from config import SOFOS_GALLERY_DL_BROWSER, SOFOS_IMAGES_ROOT
+from config import SOFOS_GALLERY_DL_BROWSER, SOFOS_GALLERY_DL_COOKIES_FILE, SOFOS_IMAGES_ROOT
 from executaveis import localizar_executavel
 
 DOWNLOAD_TIMEOUT_SEGUNDOS = 300
@@ -128,9 +128,16 @@ _DOMINIOS_QUE_EXIGEM_LOGIN = {"instagram.com"}
 
 def _flags_de_autenticacao(url: str) -> list[str]:
     dominio = urlparse(url).netloc.lower().removeprefix("www.")
-    if dominio in _DOMINIOS_QUE_EXIGEM_LOGIN:
-        return ["--cookies-from-browser", SOFOS_GALLERY_DL_BROWSER]
-    return []
+    if dominio not in _DOMINIOS_QUE_EXIGEM_LOGIN:
+        return []
+    # Um cookies.txt exportado manualmente (extensão "Get cookies.txt
+    # LOCALLY") tem prioridade sobre ler direto do navegador — não depende
+    # de descriptografar o cookie store do Chrome ao vivo, que é frágil
+    # (Chrome moderno costuma falhar nisso com o navegador aberto, às vezes
+    # mesmo fechado — problema conhecido, não é bug daqui).
+    if SOFOS_GALLERY_DL_COOKIES_FILE and Path(SOFOS_GALLERY_DL_COOKIES_FILE).is_file():
+        return ["--cookies", SOFOS_GALLERY_DL_COOKIES_FILE]
+    return ["--cookies-from-browser", SOFOS_GALLERY_DL_BROWSER]
 
 
 def baixar_galeria(url: str) -> str:
@@ -161,15 +168,22 @@ def baixar_galeria(url: str) -> str:
 
     saida = (resultado.stdout or "") + (resultado.stderr or "")
     if resultado.returncode != 0:
-        ultima_linha = next(
-            (linha for linha in reversed(saida.strip().splitlines()) if linha.strip()),
-            "erro desconhecido",
-        )
-        if "login" in saida.lower():
+        linhas = [linha for linha in saida.strip().splitlines() if linha.strip()]
+        ultima_linha = linhas[-1] if linhas else "erro desconhecido"
+        # Linha de erro final sozinha ("HTTP redirect to login page") não
+        # diz POR QUE os cookies não foram lidos — se teve aviso de
+        # decrypt/DPAPI antes dela, isso é o motivo de verdade.
+        linhas_cookie = [l for l in linhas if re.search(r"decrypt|dpapi|cookie", l, re.IGNORECASE)]
+
+        if "login" in saida.lower() or linhas_cookie:
+            detalhe = f" [{linhas_cookie[-1]}]" if linhas_cookie else ""
             return (
-                f"Não consegui baixar a galeria: {ultima_linha} — provavelmente os "
-                f"cookies do {SOFOS_GALLERY_DL_BROWSER} expiraram ou você não está "
-                "logado nesse site nesse navegador. Loga de novo e tenta outra vez."
+                f"Não consegui baixar a galeria: {ultima_linha}{detalhe} — os cookies do "
+                f"{SOFOS_GALLERY_DL_BROWSER} não foram lidos. Tenta: 1) fechar o Chrome "
+                "por completo (confere no Gerenciador de Tarefas se não ficou um "
+                "chrome.exe rodando em segundo plano) e pedir de novo; 2) se persistir, "
+                "exporta um cookies.txt com a extensão 'Get cookies.txt LOCALLY' e "
+                "configura SOFOS_GALLERY_DL_COOKIES_FILE no .env com o caminho do arquivo."
             )
         return f"Não consegui baixar a galeria: {ultima_linha}"
 
