@@ -9,6 +9,7 @@ from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from db import get_all_messages, save_message
 from downloads import eh_pedido_de_download, resolver_download
+from galeria import eh_pedido_de_galeria, resolver_galeria
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -94,8 +95,9 @@ Você tem acesso a estas ferramentas:
   ferramenta, nunca um script separado.
 
 Se o usuário pedir para "baixar"/"baixa" um vídeo junto de um link (Instagram,
-YouTube, TikTok etc.), você já baixa isso sozinho — não é uma ferramenta que
-você escolhe chamar, ela dispara automaticamente antes da sua resposta e o
+YouTube, TikTok etc.), ou fotos/galeria/destaques/stories de um perfil
+(Instagram, X, Pixiv etc.), você já baixa isso sozinho — não é uma ferramenta
+que você escolhe chamar, ela dispara automaticamente antes da sua resposta e o
 resultado real (nome do arquivo e pasta) chega pronto pra você repassar.
 
 Todas as ferramentas de arquivo (list_files, read_file, open_path, run_script)
@@ -297,6 +299,29 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
         file_results.append(f"baixar_video({{}}):\n{resultado_download}")
         return file_results
 
+    # Download de galeria/fotos (gallery-dl) — mesmo formato dos dois blocos
+    # acima, ver downloads.py/galeria.py pra detecção (verbo + imagem, ou
+    # perfil do Instagram reconhecido).
+    fila_galeria: "queue.Queue[str | object]" = queue.Queue()
+    resultado_holder_galeria: dict = {}
+
+    def _worker_galeria():
+        resultado_holder_galeria["valor"] = resolver_galeria(user_message, fila_galeria.put)
+        fila_galeria.put(_FIM)
+
+    threading.Thread(target=_worker_galeria, daemon=True).start()
+
+    while True:
+        evento = fila_galeria.get()
+        if evento is _FIM:
+            break
+        yield ("status", _status_payload("baixar_galeria", {"query": evento}))
+
+    resultado_galeria = resultado_holder_galeria.get("valor")
+    if resultado_galeria is not None:
+        file_results.append(f"baixar_galeria({{}}):\n{resultado_galeria}")
+        return file_results
+
     for _attempt in range(FILE_PLANNING_ATTEMPTS):
         planning_messages = [
             {"role": "system", "content": FILE_PLANNING_SYSTEM},
@@ -369,10 +394,14 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         save_message("assistant", reply_text)
         return
 
-    # "baixa/baixe <url>" não passa por eh_pedido_de_tarefa (regex própria
-    # em downloads.py, verbo diferente) — checado à parte aqui pra abrir o
-    # mesmo caminho de resolução determinística de baixo.
-    if _looks_like_file_request(user_message) or eh_pedido_de_download(user_message):
+    # "baixa/baixe <url>" (vídeo ou galeria) não passa por eh_pedido_de_tarefa
+    # (regex própria em downloads.py/galeria.py, verbo diferente) — checado
+    # à parte aqui pra abrir o mesmo caminho de resolução determinística.
+    if (
+        _looks_like_file_request(user_message)
+        or eh_pedido_de_download(user_message)
+        or eh_pedido_de_galeria(user_message)
+    ):
         # Isolated from the main try/except below on purpose: a failure here
         # (Ollama hiccup, a tool handler raising) must still end in a spoken
         # reply and a saved assistant message, same guarantee the main loop

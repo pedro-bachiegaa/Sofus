@@ -34,6 +34,7 @@ import clique
 import agente
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from downloads import eh_pedido_de_download, resolver_download
+from galeria import eh_pedido_de_galeria, resolver_galeria
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -522,6 +523,15 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2d: Download de galeria/fotos por URL ─────
+        if eh_pedido_de_galeria(texto):
+            threading.Thread(
+                target=self._executar_galeria,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 3: Tarefa (arquivo, script, navegador) ────
         # Checado ANTES do clique: "abre X" também bate no detector de
         # clique (clique.py), mas um alvo conhecido (arquivo/site/Sala do
@@ -647,6 +657,10 @@ class JanelaFlutuante:
 
         if eh_pedido_de_download(texto):
             self._executar_download(texto)
+            return
+
+        if eh_pedido_de_galeria(texto):
+            self._executar_galeria(texto)
             return
 
         if eh_pedido_de_tarefa(texto):
@@ -914,6 +928,30 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao baixar vídeo: {e}\n\n")
             self._atualizar_status("Erro ao baixar vídeo.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_galeria(self, texto: str):
+        """Baixa uma galeria/fotos (Instagram, X, Pixiv...) por URL via
+        gallery-dl — determinístico, sem passar pelo Ollama (ver
+        galeria.py). Mesmo formato de _executar_download."""
+        self._atualizar_status("Baixando galeria...")
+        self._desabilitar_botoes()
+
+        def status_e_conversa(msg: str):
+            self._atualizar_status(msg)
+            self._mostrar("sistema", f"  → {msg}\n")
+
+        try:
+            resultado = resolver_galeria(texto, status_e_conversa)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao baixar galeria: {e}\n\n")
+            self._atualizar_status("Erro ao baixar galeria.")
         finally:
             self._habilitar_botoes()
 

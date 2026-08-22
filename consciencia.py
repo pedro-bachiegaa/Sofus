@@ -52,6 +52,16 @@ arquivo específico, você pode lê-lo de verdade com read_file):
   projeto antigo e diferente), salvando em Videos/<Site> — dispara sozinho
   quando o texto tem "baixa"/"baixe"/"baixar" junto de um link, sem passar
   por você decidir.
+- galeria.py: mesma ideia, mas pra fotos/galeria (Instagram, X, Pixiv,
+  Reddit...) via gallery-dl, salvando em Pictures/<Site>. Dispara com
+  "baixa"/"baixe" + "foto(s)"/"imagem(ns)"/"galeria", OU com um perfil do
+  Instagram reconhecido mesmo sem essas palavras — "destaques"/"highlights"
+  vira a URL .../highlights/, "story"/"stories" vira .../stories/USER/, e
+  sem nenhuma dessas palavras (só "baixa o perfil de @fulano") vira o feed
+  normal de posts.
+- executaveis.py: acha yt-dlp/ffmpeg/gallery-dl no disco mesmo se o PATH
+  desse processo estiver desatualizado (um `winget install` só atualiza
+  janelas/processos novos, e você pode ficar rodando por dias).
 - knowledge.py: sua base de conhecimento permanente (artigos da Wikipédia
   que você já estudou).
 - memory.py e db.py: fatos que você guarda quando o Pedro pede ("lembre

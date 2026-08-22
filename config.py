@@ -46,3 +46,7 @@ SOFOS_FILES_ROOT = Path(os.getenv("SOFOS_FILES_ROOT", str(BASE_DIR.parent.parent
 # Pasta base pra downloads.py (baixar vídeo por URL via yt-dlp) — cada site
 # ganha uma subpasta dentro dela (ex: Videos/Instagram, Videos/YouTube).
 SOFOS_VIDEOS_ROOT = Path(os.getenv("SOFOS_VIDEOS_ROOT", str(Path.home() / "Videos")))
+
+# Mesma ideia, mas pra galeria.py (baixar fotos/galeria via gallery-dl) —
+# ex: Pictures/Instagram, Pictures/X.
+SOFOS_IMAGES_ROOT = Path(os.getenv("SOFOS_IMAGES_ROOT", str(Path.home() / "Pictures")))

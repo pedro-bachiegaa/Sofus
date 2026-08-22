@@ -6,12 +6,13 @@ o modelo pequeno inventa link/nome errado quando tem escolha, e aqui não
 sobra nenhuma ambiguidade real pra justificar esse risco."""
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
 
 from config import SOFOS_VIDEOS_ROOT
+from executaveis import localizar_executavel
+from galeria import ALVO_GALERIA
 
 # Vídeo curto (reel/short) baixa em segundos; isso é só uma rede de
 # segurança contra o processo travar pra sempre numa URL problemática.
@@ -68,31 +69,16 @@ def _extrair_nome_arquivo(saida: str) -> str:
     return matches[-1] if matches else ""
 
 
-def _localizar_no_winget(nome_exe: str) -> str:
-    """Fallback pra quando o PATH desse processo está desatualizado — o
-    Sofos pode ficar rodando por dias, e o winget só atualiza o PATH de
-    janelas/processos novos ("restart your shell to use the new value").
-    Procura direto na pasta de pacotes do winget em vez de depender do PATH
-    herdado na hora que esse processo começou."""
-    pasta_pacotes = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Packages"
-    if not pasta_pacotes.is_dir():
-        return ""
-    encontrados = list(pasta_pacotes.glob(f"**/{nome_exe}"))
-    return str(encontrados[0]) if encontrados else ""
-
-
-def _localizar_executavel(nome: str) -> str:
-    """PATH primeiro (caso normal); só cai pro fallback do winget se não
-    achar — ver _localizar_no_winget."""
-    return shutil.which(nome) or _localizar_no_winget(f"{nome}.exe")
-
-
 def eh_pedido_de_download(texto: str) -> bool:
-    return bool(_VERBO_BAIXAR.search(texto) and _URL_PATTERN.search(texto))
+    """Verbo + URL, mas SEM palavra de imagem/galeria (ex: "fotos",
+    "imagens") — esses casos são de galeria.py/gallery-dl, não vídeo."""
+    return bool(
+        _VERBO_BAIXAR.search(texto) and _URL_PATTERN.search(texto) and not ALVO_GALERIA.search(texto)
+    )
 
 
 def baixar_video(url: str) -> str:
-    yt_dlp_exe = _localizar_executavel("yt-dlp")
+    yt_dlp_exe = localizar_executavel("yt-dlp")
     if not yt_dlp_exe:
         return (
             "yt-dlp não está disponível. Se acabou de instalar, feche e abra de "
@@ -108,7 +94,7 @@ def baixar_video(url: str) -> str:
     # pra mesclar, ele silenciosamente baixa só uma faixa (viu isso
     # acontecer: um vídeo do YouTube virou só o áudio, sem aviso nenhum).
     comando = [yt_dlp_exe, "-f", "bv*+ba/b", "--merge-output-format", "mp4", url]
-    ffmpeg_exe = _localizar_executavel("ffmpeg")
+    ffmpeg_exe = localizar_executavel("ffmpeg")
     if ffmpeg_exe:
         comando += ["--ffmpeg-location", str(Path(ffmpeg_exe).parent)]
 
