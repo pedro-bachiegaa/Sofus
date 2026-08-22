@@ -7,3 +7,8 @@ sofos.db
 # o bastante ainda (bloqueado pelo classificador de permissões), então
 # aprendizados/ não é versionado. Tudo o mais do projeto continua indo.
 aprendizados/
+
+# Cookies exportados pra autenticar galeria.py em sites que exigem login
+# (ver SOFOS_GALLERY_DL_COOKIES_FILE em config.py) — equivalem a uma sessão
+# logada de verdade, nunca podem ir pro GitHub.
+cookies*.txt
