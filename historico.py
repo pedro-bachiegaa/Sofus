@@ -17,7 +17,12 @@ _PERGUNTA_DOWNLOAD_PATTERN = re.compile(
     r"\b(onde|cad[eê])\b.{0,30}\bbaix\w*\b"
     r"|\bbaix\w*\b.{0,30}\b(onde|cad[eê])\b"
     r"|\b(hist[oó]rico|últimos?)\s+(de\s+)?downloads?\b"
-    r"|\bo que\b.{0,15}\bvoc[eê]\b.{0,15}\bbaix\w*\b",
+    r"|\bo que\b.{0,15}\bvoc[eê]\b.{0,15}\bbaix\w*\b"
+    # "quantos downloads eu fiz" — checado antes de banco.py de propósito
+    # (mesmo pré-filtro "quant\w+" bate lá também), pra cair aqui e trazer
+    # tipo/site/data/pasta/arquivos em vez de só um COUNT cru.
+    r"|\bquant[ao]s?\b.{0,20}\bdownloads?\b"
+    r"|\bdownloads?\b.{0,20}\bquant[ao]s?\b",
     re.IGNORECASE,
 )
 

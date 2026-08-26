@@ -14,6 +14,7 @@ import webbrowser
 from pathlib import Path
 
 from config import SOFOS_DOWNLOADS_ROOT, SOFOS_FILES_ROOT
+from tarefas import variar
 
 MAX_LIST_ENTRIES = 200
 MAX_OUTPUT_CHARS = 8000
@@ -250,7 +251,11 @@ def open_path(path: str) -> str:
         os.startfile(target)
     except Exception as exc:
         return f"Não consegui abrir: {exc}"
-    return f"Abri {target.name}."
+    return variar(
+        f"Abri {target.name}.",
+        f"{target.name} aberto.",
+        f"Pronto, {target.name} está aberto.",
+    )
 
 
 OPEN_URL_TOOL = {
@@ -288,7 +293,11 @@ def open_url(url: str) -> str:
         webbrowser.open(url)
     except Exception as exc:
         return f"Não consegui abrir o navegador: {exc}"
-    return f"Abri {url} no navegador."
+    return variar(
+        f"Abri {url} no navegador.",
+        f"{url} aberto no navegador.",
+        f"Pronto, {url} já está aberto.",
+    )
 
 
 RUN_SCRIPT_TOOL = {

@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from config import SOFOS_GALLERY_DL_BROWSER, SOFOS_GALLERY_DL_COOKIES_FILE, SOFOS_IMAGES_ROOT
 from db import registrar_download
 from executaveis import localizar_executavel
+from tarefas import variar
 
 DOWNLOAD_TIMEOUT_SEGUNDOS = 300
 
@@ -246,7 +247,11 @@ def baixar_galeria(url: str) -> str:
     pasta_relativa = f"Pictures/{pasta.name}"
     registrar_download("galeria", pasta.name, url, pasta_relativa, sorted(novos))
 
-    return f"Baixei {len(novos)} arquivo(s) em {pasta_relativa}{aviso}."
+    return variar(
+        f"Baixei {len(novos)} arquivo(s) em {pasta_relativa}{aviso}.",
+        f"Pronto, {len(novos)} arquivo(s) salvos em {pasta_relativa}{aviso}.",
+        f"Baixados {len(novos)} arquivo(s), foram pra {pasta_relativa}{aviso}.",
+    )
 
 
 def resolver_galeria(texto: str, status_cb=lambda msg: None) -> str | None:

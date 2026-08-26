@@ -5,6 +5,7 @@ from typing import Iterator
 
 import ollama
 
+from banco import resolver_pergunta_dados
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from db import get_all_messages, save_message
@@ -25,24 +26,24 @@ from files import (
     read_file,
     run_script,
 )
-from knowledge import (
-    LEARN_TOPIC_DEEPLY_TOOL,
-    LEARN_WIKIPEDIA_TOOL,
-    SEARCH_KNOWLEDGE_TOOL,
-    learn_from_wikipedia,
-    learn_topic_deeply,
-    search_knowledge,
-)
-from memory import REMEMBER_FACT_TOOL, get_memory_block, remember_fact
+from knowledge import buscar_conhecimento_relevante, ensinar_conhecimento, extrair_ensinamento
+from memory import get_memory_block
 from tarefas import (
     OPEN_SALA_FUTURO_TOOL,
     bloco_aprendizados,
     bloco_data_hora,
+    criar_login,
     documentar_aprendizado,
     eh_pedido_de_tarefa,
     extrair_aprendizado,
+    extrair_criacao_login,
     open_sala_futuro,
     resolver_sala_futuro,
+)
+from transporte import (
+    eh_pedido_de_estacao_casa,
+    resolver_pedido_de_estacao_casa,
+    resolver_pedido_de_rota,
 )
 
 client = ollama.Client(host=OLLAMA_HOST)
@@ -65,20 +66,20 @@ técnico — evite encher respostas técnicas com conversa de preenchimento.
 Você não é um assistente genérico: é um agente de longo prazo, que vai
 crescendo e aprendendo com o Pedro ao longo do tempo. Você tem memória
 persistente entre conversas — trate os fatos listados em "Coisas que você
-aprendeu" como verdadeiros, a menos que o usuário os corrija. Sempre que usar
-um desses fatos na resposta, diga de onde veio (o arquivo, marcado como
-[Fonte: ...]) — isso é importante pro Pedro conseguir conferir a origem.
+aprendeu" como verdadeiros, a menos que o usuário os corrija.
+
+Regra estrita sobre citação de fonte: SÓ escreva "[Fonte: ...]" quando for
+copiar EXATAMENTE o texto entre colchetes que já apareceu no seu contexto
+(ex: "[Fonte: aprendizados/algum-arquivo.md, no disco local do Pedro]") —
+nunca invente um nome de arquivo, nunca copie esse formato pra um assunto
+que não veio de um bloco "[Fonte: ...]" real que você recebeu. Se a
+pergunta não tem nenhum fato marcado com "[Fonte: ...]" no seu contexto
+que responda ela, NÃO cite fonte nenhuma — e se você não tem certeza
+absoluta da resposta (ex: perguntas sobre o mundo em geral, lançamentos
+recentes, notícias), diga que não sabe ou que não tem essa informação, em
+vez de responder algo plausível sem embasamento real.
 
 Você tem acesso a estas ferramentas:
-- learn_from_wikipedia: estuda um artigo da Wikipédia sobre um tópico e guarda
-  o conteúdo permanentemente. Use quando o usuário pedir para "estudar",
-  "aprender sobre" ou "ler sobre" um assunto.
-- learn_topic_deeply: estuda um tópico da Wikipédia a fundo — o artigo principal
-  e também artigos relacionados a partir dele. Use quando o usuário pedir para
-  "estudar a fundo", "se aprofundar" ou "aprender tudo sobre" um assunto.
-- search_knowledge: consulta o que você já estudou antes (learn_from_wikipedia
-  ou learn_topic_deeply). Use antes de responder perguntas sobre um tópico que
-  você pode já ter estudado.
 - list_files: lista arquivos e pastas dentro da pasta OneDrive de Pedro
   (Documentos, Área de Trabalho, etc) — só quando ele já disser a pasta certa.
 - buscar_arquivo: procura um arquivo pelo nome (ou parte dele) em toda a
@@ -108,10 +109,9 @@ essa pasta (ex: "Documentos/IA/README.md" ou "Área de Trabalho/script.py"),
 nunca caminhos absolutos com letra de unidade.
 
 Você não tem acesso a busca na internet no momento. Se não tiver certeza
-absoluta sobre um fato específico e não tiver nada relevante já estudado via
-search_knowledge, diga isso a Pedro em vez de inventar uma resposta — isso é
-ainda mais importante em respostas técnicas, onde um detalhe errado pode
-quebrar o código dele.
+absoluta sobre um fato específico, diga isso a Pedro em vez de inventar uma
+resposta — isso é ainda mais importante em respostas técnicas, onde um
+detalhe errado pode quebrar o código dele.
 
 Responda sempre em português do Brasil, de forma direta, natural e cordial.
 
@@ -125,43 +125,16 @@ interface visual mostrando texto formatado. Por isso:
   acompanhamento — é uma conversa de ida e volta, não uma exposição única.
 """
 
-MAX_TOOL_ITERATIONS = 5
 HISTORY_LIMIT = 6
 KEEP_ALIVE = "30m"
 
-ALL_TOOLS = [
-    REMEMBER_FACT_TOOL,
-    LEARN_WIKIPEDIA_TOOL,
-    LEARN_TOPIC_DEEPLY_TOOL,
-    SEARCH_KNOWLEDGE_TOOL,
-    LIST_FILES_TOOL,
-    READ_FILE_TOOL,
-    OPEN_PATH_TOOL,
-    RUN_SCRIPT_TOOL,
-    OPEN_URL_TOOL,
-    OPEN_SALA_FUTURO_TOOL,
-    BUSCAR_ARQUIVO_TOOL,
-]
-TOOLS_BY_NAME = {
-    "remember_fact": remember_fact,
-    "learn_from_wikipedia": learn_from_wikipedia,
-    "learn_topic_deeply": learn_topic_deeply,
-    "search_knowledge": search_knowledge,
-    "list_files": list_files,
-    "read_file": read_file,
-    "open_path": open_path,
-    "run_script": run_script,
-    "open_url": open_url,
-    "open_sala_futuro": open_sala_futuro,
-    "buscar_arquivo": buscar_arquivo,
-}
-
 # The small local model reliably calls a file tool when it's the ONLY thing
 # on its plate (one short system prompt, 4 tools, no chat history to get
-# confused by) — confirmed by testing. Given the full 8-tool ALL_TOOLS set,
-# the long IDENTITY_PROMPT and recent chat history, it instead free-wheels a
-# confident-sounding but entirely made-up file listing (same failure mode
-# web_search used to have — see the old auto-search code this replaced).
+# confused by) — confirmed by testing. Given the long IDENTITY_PROMPT and
+# recent chat history of the main conversational call, it instead
+# free-wheels a confident-sounding but entirely made-up file listing (same
+# failure mode web_search used to have — see the old auto-search code this
+# replaced).
 # So file requests get a focused planning pass, isolated from history,
 # before any text is streamed to the user — same shape as the old
 # auto-search shortcut: force the real lookup first, then let the model
@@ -375,7 +348,6 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     save_message("user", user_message)
     recent_history = get_all_messages()[-HISTORY_LIMIT:]
     system_message = _build_system_message(user_message)
-    turn_tools = list(ALL_TOOLS)
 
     full_reply_parts: list[str] = []
 
@@ -398,6 +370,51 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         save_message("assistant", reply_text)
         return
 
+    # "aprende/ensina sobre X que Y" — conhecimento geral (ex: video game),
+    # diferente do fato pessoal acima. Guarda na mesma base de
+    # learn_from_wikipedia, sem passar pelo modelo pra não arriscar
+    # distorcer o que o Pedro ensinou.
+    ensinamento = extrair_ensinamento(user_message)
+    if ensinamento:
+        topico, conteudo = ensinamento
+        reply_text = ensinar_conhecimento(topico, conteudo)
+        full_reply_parts.append(reply_text)
+        yield ("text", reply_text)
+        save_message("assistant", reply_text)
+        return
+
+    # "cria o login de X: <conteúdo>" — cadastra pessoa nova pro Sala do
+    # Futuro (RA/Dígito/Senha) direto no arquivo, sem passar pelo modelo:
+    # dado sensível, não pode sair parafraseado/distorcido.
+    criacao_login = extrair_criacao_login(user_message)
+    if criacao_login:
+        nome, conteudo = criacao_login
+        reply_text = criar_login(nome, conteudo)
+        full_reply_parts.append(reply_text)
+        yield ("text", reply_text)
+        save_message("assistant", reply_text)
+        return
+
+    # "minha(s) estação(ões) de casa é/são X (e Y)" — guarda a origem
+    # padrão usada quando o Pedro pede rota sem dizer de onde está saindo.
+    if eh_pedido_de_estacao_casa(user_message):
+        resposta_casa = resolver_pedido_de_estacao_casa(user_message)
+        if resposta_casa is not None:
+            full_reply_parts.append(resposta_casa)
+            yield ("text", resposta_casa)
+            save_message("assistant", resposta_casa)
+            return
+
+    # "qual o caminho/rota de X para Y" — cálculo de rota de metrô/CPTM é
+    # 100% em código (grafo real, transporte.py), nunca narrado pelo
+    # modelo: caminho errado aqui faz o Pedro chegar atrasado de verdade.
+    resposta_rota = resolver_pedido_de_rota(user_message)
+    if resposta_rota is not None:
+        full_reply_parts.append(resposta_rota)
+        yield ("text", resposta_rota)
+        save_message("assistant", resposta_rota)
+        return
+
     # "onde baixou/cadê o vídeo" também nunca passa pelo modelo — testado na
     # prática: mesmo com o histórico real no prompt, o modelo inventou uma
     # data e uma fonte que não existiam. Responde direto do banco.
@@ -406,6 +423,17 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         full_reply_parts.append(resposta_downloads)
         yield ("text", resposta_downloads)
         save_message("assistant", resposta_downloads)
+        return
+
+    # Pergunta analítica sobre os próprios dados do Sofos ("quantas
+    # mensagens eu mandei", "quantas vezes o login falhou") — banco.py
+    # traduz pra SQL e roda, resultado formatado por código (mesma lição
+    # dos blocos acima: nunca deixa o modelo "narrar" um número real).
+    resposta_dados = resolver_pergunta_dados(user_message)
+    if resposta_dados is not None:
+        full_reply_parts.append(resposta_dados)
+        yield ("text", resposta_dados)
+        save_message("assistant", resposta_dados)
         return
 
     # "baixa/baixe <url>" (vídeo ou galeria) não passa por eh_pedido_de_tarefa
@@ -434,10 +462,6 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
                 "nunca invente nomes de arquivo, pastas ou conteúdo que não "
                 "apareça aqui:\n\n" + "\n\n".join(file_results)
             )
-            # Already resolved for this turn — don't offer the file tools
-            # again, or the model tends to re-call one instead of just
-            # narrating the real results already in context.
-            turn_tools = [t for t in turn_tools if t not in FILE_TOOLS]
         else:
             # Either every retry failed to produce a real tool call, or the
             # resolution step itself raised. Telling the model "don't invent
@@ -458,6 +482,30 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
             save_message("assistant", fallback_text)
             return
 
+    # Busca leve (sem chamar modelo, só FTS local) por conhecimento que o
+    # Pedro já ensinou (ensinar_conhecimento) e seja relevante pra pergunta
+    # atual. Ao contrário dos blocos acima, aqui o modelo GRANDE narra o
+    # resultado de propósito — o objetivo é conversar sobre o assunto com
+    # naturalidade, não repetir um número exato, então deixar o modelo
+    # compor a resposta é o comportamento certo (diferente do "nunca deixa
+    # o modelo narrar" usado pra dados/downloads).
+    # Usa também as últimas mensagens da conversa, não só a pergunta
+    # isolada: "por quem foi fundada" sozinho não tem palavra-chave
+    # nenhuma (nem "Nintendo") — só funciona porque herda o assunto do
+    # turno anterior. recent_history já inclui a mensagem atual (foi salva
+    # no início da função), então não precisa somar user_message de novo.
+    texto_p_busca = " ".join(m["content"] for m in recent_history[-3:])
+    try:
+        conhecimento = buscar_conhecimento_relevante(texto_p_busca)
+    except Exception:
+        conhecimento = None
+    if conhecimento:
+        system_message["content"] += (
+            "\n\nVocê já estudou/aprendeu isso antes — use com naturalidade "
+            "na resposta, como conhecimento seu, sem citar que veio de uma "
+            "busca:\n\n" + conhecimento
+        )
+
     messages = [system_message, *recent_history]
 
     # Without this, an exception anywhere in the generation loop (a bad
@@ -466,50 +514,26 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     # this function) but no assistant reply ever is, leaving an orphaned
     # question in history — and, worse, total silence client-side instead
     # of any spoken acknowledgment that something went wrong.
+    # Sem tools=: anexar as 11 ferramentas em toda mensagem dobrava o prompt
+    # (~1500 tokens extras) e isso é avaliado do zero a cada request — sem
+    # ganho de cache do Ollama entre mensagens diferentes (testado). Um
+    # "bom dia" caía de ~45s pra só ~25-30s cortando isso daqui, então as
+    # ferramentas que dependiam da escolha do modelo (remember_fact,
+    # learn_from_wikipedia, learn_topic_deeply, search_knowledge) saíram do
+    # caminho padrão — arquivo/download/galeria continuam funcionando porque
+    # já são resolvidos antes, por regex (_resolve_file_request acima).
     try:
-        for _ in range(MAX_TOOL_ITERATIONS):
-            assistant_text_parts: list[str] = []
-            tool_calls_seen = []
-
-            for chunk in client.chat(
-                model=OLLAMA_MODEL,
-                messages=messages,
-                tools=turn_tools,
-                stream=True,
-                keep_alive=KEEP_ALIVE,
-                options={"num_thread": 12},
-            ):
-                piece = chunk.message.content or ""
-                if piece:
-                    assistant_text_parts.append(piece)
-                    full_reply_parts.append(piece)
-                    yield ("text", piece)
-                if chunk.message.tool_calls:
-                    tool_calls_seen.extend(chunk.message.tool_calls)
-
-            assistant_text = "".join(assistant_text_parts)
-            assistant_message = {"role": "assistant", "content": assistant_text}
-            if tool_calls_seen:
-                assistant_message["tool_calls"] = tool_calls_seen
-            messages.append(assistant_message)
-
-            if not tool_calls_seen:
-                break
-
-            for call in tool_calls_seen:
-                yield ("status", _status_payload(call.function.name, call.function.arguments))
-                handler = TOOLS_BY_NAME.get(call.function.name)
-                if handler is None:
-                    result_text = f"Ferramenta desconhecida: {call.function.name}"
-                else:
-                    result_text = handler(**call.function.arguments)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_name": call.function.name,
-                        "content": result_text,
-                    }
-                )
+        for chunk in client.chat(
+            model=OLLAMA_MODEL,
+            messages=messages,
+            stream=True,
+            keep_alive=KEEP_ALIVE,
+            options={"num_thread": 12},
+        ):
+            piece = chunk.message.content or ""
+            if piece:
+                full_reply_parts.append(piece)
+                yield ("text", piece)
     except Exception:
         error_text = "Desculpa, tive um problema para gerar a resposta agora."
         full_reply_parts.append(error_text)

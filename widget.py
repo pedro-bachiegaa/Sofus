@@ -33,6 +33,8 @@ import vision
 import clique
 import agente
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
+from banco import eh_pergunta_sobre_dados, resolver_pergunta_dados
+from db import get_all_messages, init_db
 from downloads import eh_pedido_de_download, resolver_download
 from galeria import eh_pedido_de_galeria, resolver_galeria
 from historico import eh_pergunta_sobre_downloads, resolver_pergunta_downloads
@@ -50,17 +52,28 @@ from files import (
     read_file,
     run_script,
 )
+from knowledge import buscar_conhecimento_relevante, ensinar_conhecimento, extrair_ensinamento, init_knowledge_db
 from tarefas import (
     OPEN_SALA_FUTURO_TOOL,
+    SALA_FUTURO_PATTERN,
     bloco_aprendizados,
     bloco_data_hora,
     comitar_aprendizado,
+    criar_login,
     documentar_aprendizado,
     eh_pedido_de_tarefa,
     extrair_aprendizado,
+    extrair_criacao_login,
     ler_login,
     open_sala_futuro,
     resolver_sala_futuro,
+    variar,
+)
+from transporte import (
+    eh_pedido_de_estacao_casa,
+    eh_pedido_de_rota,
+    resolver_pedido_de_estacao_casa,
+    resolver_pedido_de_rota,
 )
 
 load_dotenv()
@@ -80,9 +93,43 @@ VOZ_ATIVADA = os.getenv("SOFOS_VOZ", "true").lower() == "true"
 # Não é ferramenta do llm_client.py de propósito: se você já está
 # conversando por lá, o servidor já está rodando — só faz sentido pedir
 # isso pelo widget (rodando local, o servidor pode estar desligado).
-SERVIDOR_REMOTO_BAT = Path(__file__).resolve().parent / "INICIAR_SERVIDOR.bat"
+#
+# Sobe como subprocesso do próprio widget.py (sem CREATE_NEW_CONSOLE) em vez
+# de os.startfile no .bat — assim ele herda o console do terminal onde o
+# Sofos foi iniciado, e tudo que rolar no /mobile (logs do uvicorn/app.py)
+# aparece nesse mesmo terminal, não numa janela nova.
+SOFOS_DIR = Path(__file__).resolve().parent
+SERVIDOR_REMOTO_PYTHON = SOFOS_DIR / "venv" / "Scripts" / "python.exe"
 SERVIDOR_REMOTO_PORTA = 8000
 SERVIDOR_REMOTO_URL = "http://100.68.70.18:8000/mobile"
+
+# Intervalo (segundos) em que o widget confere se chegou conversa nova pelo
+# /mobile — widget.py e o servidor remoto (app.py) são processos separados,
+# sem estado em comum, então isso é a ponte pra uma conversa do celular
+# aparecer aqui também (e no console, via _mostrar → _print_console).
+MOBILE_POLL_INTERVAL = 2
+
+# Quantas mensagens (pergunta+resposta somadas) da conversa comum mandar de
+# volta pro modelo a cada turno — mesmo valor de HISTORY_LIMIT em
+# llm_client.py, pra manter o mesmo orçamento de latência.
+HISTORICO_CONVERSA_LIMITE = 6
+
+# Só existe uma câmera hoje (Garagem), então "câmera"/"camera" sozinho já
+# basta como gatilho — se um dia tiver mais de uma, extrair o nome do
+# texto (igual extrair_pessoa em tarefas.py) em vez de fixar "Garagem".
+_CAMERA_PATTERN = re.compile(r"\bc[aâ]mera\b", re.IGNORECASE)
+# Testado na prática pelo microfone: o Whisper confundiu "câmera" com
+# "câmbio" ("abriu o câmbio na garagem"). "câmbio" sozinho é uma palavra
+# de verdade (dólar, moeda) — só conta como pedido de câmera se vier
+# junto com "garagem", pra não disparar à toa numa pergunta real.
+_CAMBIO_HINT = re.compile(r"\bc[aâ]mbio\b", re.IGNORECASE)
+_GARAGEM_HINT = re.compile(r"\bgaragem\b", re.IGNORECASE)
+
+
+def _eh_pedido_de_camera(texto: str) -> bool:
+    if _CAMERA_PATTERN.search(texto):
+        return True
+    return bool(_CAMBIO_HINT.search(texto) and _GARAGEM_HINT.search(texto))
 
 _VERBO_ABRIR_SERVIDOR = re.compile(r"\b(abr\w+|lig\w+|inici\w+|sob\w+|levant\w+)\b", re.IGNORECASE)
 _VERBO_FECHAR_SERVIDOR = re.compile(r"\b(deslig\w+|fech\w+|encerr\w+|derrub\w+|par\w+)\b", re.IGNORECASE)
@@ -94,18 +141,121 @@ _REMOTO_HINT = re.compile(r"\b(remot\w+|celular|mobile|tailscale)\b", re.IGNOREC
 _STATUS_HINT = re.compile(r"\b(ligado|desligado|status|rodando|ativo|aberto|no ar)\b", re.IGNORECASE)
 
 
+def _eh_ambiguo_com_sala_futuro(texto: str) -> bool:
+    """O Sala do Futuro também tem seu próprio servidor (Flask local) — só
+    exige a pista de 'remoto/celular/mobile/tailscale' quando o texto
+    também menciona o Sala do Futuro, pra não abrir o servidor errado num
+    "abre o servidor da sala/expansão". Sem essa ambiguidade (ex: só
+    "abre o servidor"), a pista deixa de ser necessária — o Pedro quer
+    poder pedir "abrir servidor remoto" OU simplesmente "abrir servidor"."""
+    return bool(SALA_FUTURO_PATTERN.search(texto))
+
+
 def _eh_pedido_de_abrir_servidor_remoto(texto: str) -> bool:
-    """Verbo de abrir + 'servidor' + uma pista de que é o remoto (não o do
-    Sala do Futuro, que também tem 'servidor' em várias mensagens antigas)."""
-    return bool(_VERBO_ABRIR_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto) and _REMOTO_HINT.search(texto))
+    if not (_VERBO_ABRIR_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto)):
+        return False
+    if _eh_ambiguo_com_sala_futuro(texto):
+        return bool(_REMOTO_HINT.search(texto))
+    return True
 
 
 def _eh_pedido_de_fechar_servidor_remoto(texto: str) -> bool:
-    return bool(_VERBO_FECHAR_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto) and _REMOTO_HINT.search(texto))
+    if not (_VERBO_FECHAR_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto)):
+        return False
+    if _eh_ambiguo_com_sala_futuro(texto):
+        return bool(_REMOTO_HINT.search(texto))
+    return True
+
+
+# Só os marcos "grandes" do Sala do Futuro são falados em voz alta durante
+# uma verificação (ver _executar_tarefa): entrar num curso, achar ou não
+# achar pendência nele, e o resultado final. Os passos finos de resolver
+# uma atividade de verdade (ver core.py do outro projeto: "Respondendo: X",
+# "Lendo: X", "X: <descrição>" por item) ficam só em texto — narrar cada um
+# deles deixaria a voz correndo atrás da tela por minutos, item por item.
+def _eh_marco_falavel_sala_futuro(msg: str) -> bool:
+    return bool(
+        msg.startswith("Entrando em ")
+        or msg.startswith("Logado!")
+        or msg.startswith("Finalizado.")
+        or msg.startswith("Interrompido")
+        or msg.startswith("Erro ao abrir")
+        or "pendência encontrada" in msg
+        or "pendência(s) encontrada(s)" in msg
+    )
+
+
+# "<curso>: nenhuma pendência encontrada." / "<curso>: N pendência(s)
+# encontrada(s)." — o nome do curso já foi dito no "Entrando em <curso>..."
+# imediatamente antes, repetir de novo na fala fica redundante. O texto na
+# tela continua mostrando a mensagem completa, só a fala é encurtada.
+_RESULTADO_CURSO_PATTERN = re.compile(
+    r"^.+?: (nenhuma pendência encontrada\.|\d+ pendência\(s\) encontrada\(s\)\.)$"
+)
+
+
+def _texto_falado_sala_futuro(msg: str) -> str:
+    m = _RESULTADO_CURSO_PATTERN.match(msg)
+    if not m:
+        return msg
+    resto = m.group(1)
+    return resto[0].upper() + resto[1:] if resto[0].isalpha() else resto
+
+
+# "de novo"/"repete"/"novamente" etc. — reexecuta o último comando (ver
+# self._ultimo_comando em _processar_texto). Exige que a mensagem INTEIRA
+# seja só isso (gatilho + palavras de enchimento como "por favor"/"faz"/
+# "isso"), não só conter essas palavras em algum lugar — senão uma frase de
+# verdade tipo "quando eu for de novo pro médico" dispararia por engano.
+_PALAVRAS_REPETIR_ENCHIMENTO = {
+    "de", "novo", "novamente", "repete", "repita", "repetir", "repetindo",
+    "faz", "faça", "roda", "rode", "executa", "execute", "manda", "mande",
+    "isso", "essa", "esse", "mesma", "mesmo", "por", "favor", "ai", "aí",
+    "de novo",
+}
+_PALAVRAS_GATILHO_REPETIR = {"novamente", "repete", "repita", "repetir", "repetindo"}
+
+
+def _eh_pedido_de_repetir(texto: str) -> bool:
+    palavras = re.findall(r"[a-zà-ú]+", texto.lower())
+    if not palavras:
+        return False
+    tem_gatilho = (
+        any(p in _PALAVRAS_GATILHO_REPETIR for p in palavras)
+        or ("de" in palavras and "novo" in palavras)
+    )
+    return tem_gatilho and all(p in _PALAVRAS_REPETIR_ENCHIMENTO for p in palavras)
+
+
+# "fala pra mim"/"diga pra mim"/"me fala os dados" — pede em voz alta o
+# login do Sala do Futuro que ficou de fora da narração (ver
+# voz.falar_login_sala_futuro). De propósito restrito só a isso por
+# enquanto (não um "repete qualquer coisa que ficou oculta" genérico).
+# Mesmo cuidado do repetir: só dispara se a mensagem INTEIRA for sobre
+# isso, não só conter "fala" em algum lugar (senão "fala sobre o Brasil"
+# dispararia por engano).
+_PALAVRAS_FALAR_LOGIN_ENCHIMENTO = {
+    "fala", "diz", "diga", "me", "pra", "para", "mim", "isso", "os",
+    "dados", "o", "dado", "esses", "essa", "informação", "informacao",
+}
+_PALAVRAS_GATILHO_FALAR_LOGIN = {"fala", "diz", "diga"}
+
+
+def _eh_pedido_de_falar_login_sala_futuro(texto: str) -> bool:
+    palavras = re.findall(r"[a-zà-ú]+", texto.lower())
+    if not palavras:
+        return False
+    tem_gatilho = any(p in _PALAVRAS_GATILHO_FALAR_LOGIN for p in palavras)
+    tem_alvo = any(p in ("mim", "dados", "dado", "isso", "me") for p in palavras)
+    return tem_gatilho and tem_alvo and all(p in _PALAVRAS_FALAR_LOGIN_ENCHIMENTO for p in palavras)
 
 
 def _eh_pergunta_status_servidor_remoto(texto: str) -> bool:
-    return bool(_ALVO_SERVIDOR.search(texto) and _REMOTO_HINT.search(texto) and _STATUS_HINT.search(texto))
+    if not (_ALVO_SERVIDOR.search(texto) and _STATUS_HINT.search(texto)):
+        return False
+    if _eh_ambiguo_com_sala_futuro(texto):
+        return bool(_REMOTO_HINT.search(texto))
+    return True
 
 
 def _servidor_remoto_no_ar() -> bool:
@@ -116,16 +266,29 @@ def _servidor_remoto_no_ar() -> bool:
 
 def status_servidor_remoto() -> str:
     if _servidor_remoto_no_ar():
-        return f"O servidor remoto está ligado — acessível em {SERVIDOR_REMOTO_URL}."
-    return "O servidor remoto está desligado."
+        return variar(
+            f"O servidor remoto está ligado — acessível em {SERVIDOR_REMOTO_URL}.",
+            f"Servidor no ar, sim — {SERVIDOR_REMOTO_URL}.",
+        )
+    return variar(
+        "O servidor remoto está desligado.",
+        "Servidor desligado no momento.",
+    )
 
 
 def abrir_servidor_remoto() -> str:
     if _servidor_remoto_no_ar():
-        return f"O servidor já estava rodando — acessa em {SERVIDOR_REMOTO_URL}."
-    if not SERVIDOR_REMOTO_BAT.exists():
-        return f"Não encontrei {SERVIDOR_REMOTO_BAT.name} — confere se o arquivo existe."
-    os.startfile(SERVIDOR_REMOTO_BAT)
+        return variar(
+            f"O servidor já estava rodando — acessa em {SERVIDOR_REMOTO_URL}.",
+            f"Já tava no ar — {SERVIDOR_REMOTO_URL}.",
+        )
+    if not SERVIDOR_REMOTO_PYTHON.exists():
+        return f"Não encontrei {SERVIDOR_REMOTO_PYTHON} — confere se a venv existe."
+    subprocess.Popen(
+        [str(SERVIDOR_REMOTO_PYTHON), "-m", "uvicorn", "app:app",
+         "--host", "0.0.0.0", "--port", str(SERVIDOR_REMOTO_PORTA)],
+        cwd=str(SOFOS_DIR),
+    )
     subiu = False
     for _ in range(20):
         time.sleep(1)
@@ -133,8 +296,13 @@ def abrir_servidor_remoto() -> str:
             subiu = True
             break
     if not subiu:
-        return "Iniciei o servidor, mas ele não respondeu a tempo — confere a janela que abriu."
-    return f"Abri o servidor remoto — acessa em {SERVIDOR_REMOTO_URL}."
+        return "Iniciei o servidor, mas ele não respondeu a tempo — confere o terminal."
+    return variar(
+        f"Abri o servidor remoto — acessa em {SERVIDOR_REMOTO_URL}.",
+        f"Servidor aberto — {SERVIDOR_REMOTO_URL}.",
+        f"Servidor remoto no ar agora — {SERVIDOR_REMOTO_URL}.",
+        f"Pronto, servidor ligado — {SERVIDOR_REMOTO_URL}.",
+    )
 
 
 def _pid_escutando_porta(porta: int) -> str:
@@ -166,10 +334,14 @@ IDENTITY_PROMPT_WIDGET = (
     "Você é Sofos, o agente pessoal do Pedro. Responda sempre em português "
     "do Brasil, de forma direta e natural. Trate os fatos listados em "
     "'Coisas que você aprendeu' como verdadeiros, a menos que o usuário os "
-    "corrija. Sempre que usar um desses fatos na resposta, diga de onde "
-    "veio (o arquivo, marcado como [Fonte: ...], e a data ao lado do fato) "
-    "— isso é importante pro Pedro conseguir conferir a origem da "
-    "informação."
+    "corrija. Regra estrita sobre citação de fonte: SÓ escreva "
+    "'[Fonte: ...]' quando for copiar EXATAMENTE o texto entre colchetes "
+    "que já apareceu no seu contexto — nunca invente um nome de arquivo, "
+    "nunca copie esse formato pra um assunto que não veio de um bloco "
+    "'[Fonte: ...]' real que você recebeu. Se a pergunta não tem nenhum "
+    "fato marcado com '[Fonte: ...]' no seu contexto que responda ela, "
+    "NÃO cite fonte nenhuma — e se você não tem certeza absoluta da "
+    "resposta, diga que não sabe em vez de inventar algo plausível."
 )
 
 TASK_TOOLS = [
@@ -278,10 +450,19 @@ class JanelaFlutuante:
         self._codigo_pendente = None   # código gerado aguardando confirmação
         self._arquivo_pendente = None  # arquivo que será modificado
         self._commit_pendente = None   # caminho relativo (aprendizados/x.md) aguardando confirmação de commit
+        self._ultimo_comando = None    # último texto processado — pra "de novo"/"repete" (ver _eh_pedido_de_repetir)
+        # Memória da conversa comum (_chamar_ollama_texto) — só em memória,
+        # dura a sessão da janela (some ao fechar ou apertar "Limpar"). Sem
+        # isso cada pergunta ia pro modelo isolada, sem lembrar da anterior
+        # — "por quem foi fundada" depois de "que ano foi fundada" não
+        # fazia sentido nenhum pro modelo sem o turno de antes no contexto.
+        self._historico_conversa: list[dict] = []
         self._x_inicio = 0
         self._y_inicio = 0
+        init_knowledge_db()  # widget.py roda sozinho, sem passar pelo app.py
         self._configurar_janela()
         self._montar_interface()
+        threading.Thread(target=self._observar_chat_mobile, daemon=True).start()
 
     # ── Configuração da janela ─────────────────────────────
 
@@ -458,6 +639,32 @@ class JanelaFlutuante:
 
         self._mostrar("destaque", f"Você: {texto}\n")
 
+        # ── Caso 0: Repetir o último comando ("de novo", "repete") ──
+        if _eh_pedido_de_repetir(texto):
+            if not self._ultimo_comando:
+                self._mostrar("aviso", "Sofos: Ainda não fiz nada nessa sessão pra repetir.\n\n")
+                self._atualizar_status("Pronto.")
+                return
+            self._processar_texto(self._ultimo_comando)
+            return
+
+        # ── Caso 0b: Falar login do Sala do Futuro oculto ("fala pra mim") ──
+        if _eh_pedido_de_falar_login_sala_futuro(texto):
+            if VOZ_ATIVADA:
+                import voz
+                if voz.falar_login_sala_futuro():
+                    self._atualizar_status("Pronto.")
+                    return
+            self._mostrar("aviso", "Sofos: Não tenho nenhum login do Sala do Futuro guardado pra falar agora.\n\n")
+            self._atualizar_status("Pronto.")
+            return
+
+        # Só grava como "último comando" fora de uma confirmação pendente
+        # (sim/não pra código ou commit) — senão "de novo" repetiria um
+        # "sim" isolado, sem sentido nenhum já sem a confirmação por trás.
+        if not (self._codigo_pendente or self._commit_pendente):
+            self._ultimo_comando = texto
+
         # ── Caso 1: Confirmação de código pendente ─────────
         if self._codigo_pendente:
             texto_lower = texto.lower().strip()
@@ -496,6 +703,31 @@ class JanelaFlutuante:
             threading.Thread(
                 target=self._executar_aprendizado,
                 args=(fato,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 2a: Ensino de conhecimento ("aprende sobre X que Y") ──
+        # Diferente do caso 2 (fato pessoal do Pedro, vai pro .md): isso é
+        # conhecimento geral (ex: video game), guardado na base de busca —
+        # o regex exige "sobre" entre o verbo e o "que", então não colide.
+        ensinamento = extrair_ensinamento(texto)
+        if ensinamento:
+            threading.Thread(
+                target=self._executar_ensinar,
+                args=(ensinamento,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 2a2: Criar login novo ("cria o login de X: <dados>") ──
+        # Dado sensível (RA/Dígito/Senha) — grava exatamente como digitado,
+        # sem passar por modelo (mesmo motivo do caso 2a acima).
+        criacao_login = extrair_criacao_login(texto)
+        if criacao_login:
+            threading.Thread(
+                target=self._executar_criar_login,
+                args=(criacao_login,),
                 daemon=True,
             ).start()
             return
@@ -545,6 +777,38 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2f: Pergunta analítica sobre os dados ("quantas
+        # mensagens eu mandei") — banco.py traduz pra SQL e roda direto,
+        # sem o Ollama narrar o número (mesmo motivo do caso 2e acima).
+        if eh_pergunta_sobre_dados(texto):
+            threading.Thread(
+                target=self._executar_pergunta_dados,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 2fx: Estação de casa ("minhas estações de casa são
+        # X e Y") — origem padrão pra "quero ir para X" sem dizer de onde.
+        if eh_pedido_de_estacao_casa(texto):
+            threading.Thread(
+                target=self._executar_estacao_casa,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 2g: Rota de metrô/CPTM ("caminho de X até Y") ─────
+        # Cálculo 100% em código (grafo real, transporte.py) — caminho
+        # errado aqui faz você chegar atrasado de verdade, não é trivia.
+        if eh_pedido_de_rota(texto):
+            threading.Thread(
+                target=self._executar_rota,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 3: Tarefa (arquivo, script, navegador) ────
         # Checado ANTES do clique: "abre X" também bate no detector de
         # clique (clique.py), mas um alvo conhecido (arquivo/site/Sala do
@@ -555,6 +819,15 @@ class JanelaFlutuante:
                 args=(texto,),
                 daemon=True,
             ).start()
+            return
+
+        # ── Caso 3b: Câmera (Yoosee) ────────────────────────
+        # Checado ANTES do clique genérico pelo mesmo motivo do Caso 3:
+        # "abre a câmera" bate no detector de clique também, mas câmera é
+        # sempre a automação dedicada (clique.abrir_camera), nunca um
+        # elemento genérico pra procurar na tela.
+        if _eh_pedido_de_camera(texto):
+            threading.Thread(target=self._executar_abrir_camera, daemon=True).start()
             return
 
         # ── Caso 4: Comando de clique ──────────────────────
@@ -605,6 +878,7 @@ class JanelaFlutuante:
         self.saida.configure(state="normal")
         self.saida.delete("1.0", "end")
         self.saida.configure(state="disabled")
+        self._historico_conversa = []
         self._atualizar_status("Histórico limpo.")
 
     # ── Chamadas aos módulos (em threads) ──────────────────
@@ -642,6 +916,32 @@ class JanelaFlutuante:
         Versão interna do processador de texto — não desabilita botões
         (pois já foram desabilitados pelo fluxo de voz).
         """
+        # ── Caso 0: Repetir o último comando ("de novo", "repete") ──
+        if _eh_pedido_de_repetir(texto):
+            if not self._ultimo_comando:
+                self._mostrar("aviso", "Sofos: Ainda não fiz nada nessa sessão pra repetir.\n\n")
+                self._atualizar_status("Pronto.")
+                return
+            self._processar_texto_interno(self._ultimo_comando)
+            return
+
+        # ── Caso 0b: Falar login do Sala do Futuro oculto ("fala pra mim") ──
+        if _eh_pedido_de_falar_login_sala_futuro(texto):
+            if VOZ_ATIVADA:
+                import voz
+                if voz.falar_login_sala_futuro():
+                    self._atualizar_status("Pronto.")
+                    return
+            self._mostrar("aviso", "Sofos: Não tenho nenhum login do Sala do Futuro guardado pra falar agora.\n\n")
+            self._atualizar_status("Pronto.")
+            return
+
+        # Só grava como "último comando" fora de uma confirmação pendente
+        # (sim/não pro commit) — senão "de novo" repetiria um "sim"
+        # isolado, sem sentido nenhum já sem a confirmação por trás.
+        if not self._commit_pendente:
+            self._ultimo_comando = texto
+
         if self._commit_pendente:
             texto_lower = texto.lower().strip()
             if texto_lower in ["sim", "s", "yes", "y", "confirma", "comita", "ok"]:
@@ -656,6 +956,16 @@ class JanelaFlutuante:
         fato = extrair_aprendizado(texto)
         if fato:
             self._executar_aprendizado(fato)
+            return
+
+        ensinamento = extrair_ensinamento(texto)
+        if ensinamento:
+            self._executar_ensinar(ensinamento)
+            return
+
+        criacao_login = extrair_criacao_login(texto)
+        if criacao_login:
+            self._executar_criar_login(criacao_login)
             return
 
         if _eh_pergunta_status_servidor_remoto(texto):
@@ -680,8 +990,24 @@ class JanelaFlutuante:
             self._executar_pergunta_downloads(texto)
             return
 
+        if eh_pergunta_sobre_dados(texto):
+            self._executar_pergunta_dados(texto)
+            return
+
+        if eh_pedido_de_estacao_casa(texto):
+            self._executar_estacao_casa(texto)
+            return
+
+        if eh_pedido_de_rota(texto):
+            self._executar_rota(texto)
+            return
+
         if eh_pedido_de_tarefa(texto):
             self._executar_tarefa(texto)
+            return
+
+        if _eh_pedido_de_camera(texto):
+            self._executar_abrir_camera()
             return
 
         alvo_clique = clique.detectar_comando_clique(texto)
@@ -709,14 +1035,38 @@ class JanelaFlutuante:
             # downloads passados nem chega aqui — ver Caso 2e mais acima
             # (resolvida direto do banco, sem passar pelo modelo).
             arquitetura = f"\n\n{bloco_arquitetura()}" if eh_pergunta_sobre_si(pergunta) else ""
+            # Busca leve (sem modelo, só FTS local) por conhecimento que
+            # você já ensinou (ensinar_conhecimento) e seja relevante pra
+            # essa pergunta — se achar, o modelo narra com naturalidade
+            # (diferente de dado/download, aqui o objetivo é conversar
+            # sobre o assunto, não repetir um número exato). Usa também as
+            # últimas mensagens da conversa, não só a pergunta isolada:
+            # "por quem foi fundada" sozinho não tem palavra-chave nenhuma
+            # (nem "Nintendo") — só funciona porque herda o assunto do
+            # turno anterior.
+            texto_p_busca = " ".join(
+                m["content"] for m in self._historico_conversa[-2:]
+            ) + " " + pergunta
+            try:
+                conhecimento = buscar_conhecimento_relevante(texto_p_busca)
+            except Exception:
+                conhecimento = None
+            bloco_conhecimento = (
+                "\n\nVocê já estudou/aprendeu isso antes — use com "
+                "naturalidade na resposta, como conhecimento seu, sem "
+                "citar que veio de uma busca:\n\n" + conhecimento
+                if conhecimento
+                else ""
+            )
             mensagens = [
                 {
                     "role": "system",
                     "content": (
                         f"{IDENTITY_PROMPT_WIDGET}\n\n{bloco_data_hora()}\n\n"
-                        f"{bloco_aprendizados()}{arquitetura}"
+                        f"{bloco_aprendizados()}{arquitetura}{bloco_conhecimento}"
                     ),
                 },
+                *self._historico_conversa[-HISTORICO_CONVERSA_LIMITE:],
                 {"role": "user", "content": pergunta},
             ]
             resposta = cliente.chat(
@@ -724,6 +1074,11 @@ class JanelaFlutuante:
                 messages=mensagens,
             )
             texto = resposta["message"]["content"]
+            self._historico_conversa.append({"role": "user", "content": pergunta})
+            self._historico_conversa.append({"role": "assistant", "content": texto})
+            # Guarda mais do que manda pro modelo (HISTORICO_CONVERSA_LIMITE),
+            # só pra não crescer sem limite numa sessão longa.
+            self._historico_conversa = self._historico_conversa[-(HISTORICO_CONVERSA_LIMITE * 2):]
             self._mostrar("normal", f"Sofos: {texto}\n\n")
             self._atualizar_status("Pronto.")
 
@@ -798,6 +1153,27 @@ class JanelaFlutuante:
         finally:
             self._habilitar_botoes()
 
+    def _executar_abrir_camera(self):
+        """Abre o Yoosee e mostra a câmera da garagem ao vivo (ver
+        clique.abrir_camera — usa geometria da janela, não visão)."""
+        self._atualizar_status("Abrindo câmera...")
+        self._desabilitar_botoes()
+
+        try:
+            resultado = clique.abrir_camera()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao abrir câmera: {e}\n\n")
+            self._atualizar_status("Erro ao abrir câmera.")
+        finally:
+            self._habilitar_botoes()
+
     def _executar_aprendizado(self, fato: str):
         """Escreve o fato como .md em aprendizados/ — sem chamar nenhum
         modelo (regex determinística), sem risco de o fato sair distorcido.
@@ -820,6 +1196,47 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao documentar: {e}\n\n")
             self._atualizar_status("Erro ao documentar.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_ensinar(self, ensinamento: tuple[str, str]):
+        """Conhecimento geral ("aprende sobre X que Y") — grava direto na
+        base de busca (knowledge.py), sem passar por nenhum modelo, sem
+        risco de sair distorcido. Não precisa de confirmação de commit
+        (não é um arquivo versionado, é o banco)."""
+        topico, conteudo = ensinamento
+        self._atualizar_status("Aprendendo...")
+        self._desabilitar_botoes()
+        try:
+            resultado = ensinar_conhecimento(topico, conteudo)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao aprender: {e}\n\n")
+            self._atualizar_status("Erro ao aprender.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_criar_login(self, criacao_login: tuple[str, str]):
+        """'cria o login de X: <dados>' — grava direto em logins/X.txt
+        (tarefas.py), sem passar por modelo: RA/Dígito/Senha não pode sair
+        parafraseado. Nunca sobrescreve login que já existe."""
+        nome, conteudo = criacao_login
+        self._atualizar_status("Criando login...")
+        self._desabilitar_botoes()
+        try:
+            resultado = criar_login(nome, conteudo)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao criar login: {e}\n\n")
+            self._atualizar_status("Erro ao criar login.")
         finally:
             self._habilitar_botoes()
 
@@ -899,9 +1316,19 @@ class JanelaFlutuante:
         self._atualizar_status("Executando tarefa...")
         self._desabilitar_botoes()
 
+        # Sala do Futuro/Expansão é o único caso onde o progresso passo a
+        # passo (curso a curso) é narrado em voz alta em tempo real — nas
+        # outras tarefas (arquivo, script, site) só o resultado final fala,
+        # senão toda etapa intermediária ("Listando pasta...", "Lendo
+        # arquivo...") ficaria narrada à toa.
+        eh_sala_futuro = bool(SALA_FUTURO_PATTERN.search(texto))
+
         def status_e_conversa(msg: str):
             self._atualizar_status(msg)
             self._mostrar("sistema", f"  → {msg}\n")
+            if eh_sala_futuro and VOZ_ATIVADA and _eh_marco_falavel_sala_futuro(msg):
+                import voz
+                voz.falar(_texto_falado_sala_futuro(msg))
 
         try:
             cliente = ollama.Client(host=OLLAMA_HOST)
@@ -993,6 +1420,67 @@ class JanelaFlutuante:
         finally:
             self._habilitar_botoes()
 
+    def _executar_pergunta_dados(self, texto: str):
+        """Pergunta analítica sobre os dados do Sofos ("quantas mensagens
+        eu mandei") — banco.py traduz pra SQL (modelo grande, mais
+        confiável nisso que o pequeno) e roda direto, sem o Ollama narrar
+        o número (mesma lição do caso de downloads acima)."""
+        self._atualizar_status("Consultando banco...")
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_pergunta_dados(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                # Só fala o resultado, não a linha "SQL: ..." — ler uma
+                # query em voz alta não ajuda ninguém.
+                falado = resultado.split("\n\n", 1)[-1] if resultado else resultado
+                voz.falar(falado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar o banco: {e}\n\n")
+            self._atualizar_status("Erro.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_rota(self, texto: str):
+        """Rota de metrô/CPTM ("caminho de X até Y") — cálculo 100% em
+        código (grafo real, transporte.py), nunca narrado pelo Ollama:
+        caminho errado aqui te atrasa de verdade."""
+        self._atualizar_status("Calculando rota...")
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_pedido_de_rota(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao calcular rota: {e}\n\n")
+            self._atualizar_status("Erro.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_estacao_casa(self, texto: str):
+        """'minhas estações de casa são X e Y' — grava direto (regex
+        determinística), sem passar por modelo, vira a origem padrão de
+        'quero ir para X' sem precisar dizer de onde está saindo."""
+        self._atualizar_status("Guardando...")
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_pedido_de_estacao_casa(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao guardar estação de casa: {e}\n\n")
+            self._atualizar_status("Erro.")
+        finally:
+            self._habilitar_botoes()
+
     def _gerar_modificacao(self, instrucao: str, arquivo: str):
         """
         Gera uma modificação de código e pede confirmação antes de aplicar.
@@ -1046,6 +1534,31 @@ class JanelaFlutuante:
             self._habilitar_botoes()
 
     # ── Utilitários ────────────────────────────────────────
+
+    def _observar_chat_mobile(self):
+        """Roda em background a partir do __init__: fica de olho na tabela
+        `messages` do banco esperando conversa que chegou pelo /mobile.
+        Só o app.py grava nessa tabela (o widget nunca salva a própria
+        conversa nela), então qualquer mensagem nova ali veio do celular —
+        e cai aqui via _mostrar, que já espelha no console e na janela."""
+        init_db()
+        try:
+            vistas = len(get_all_messages())
+        except Exception:
+            vistas = 0
+        while True:
+            time.sleep(MOBILE_POLL_INTERVAL)
+            try:
+                mensagens = get_all_messages()
+            except Exception:
+                continue
+            novas = mensagens[vistas:]
+            vistas = len(mensagens)
+            for msg in novas:
+                if msg["role"] == "user":
+                    self._mostrar("destaque", f"Você (mobile): {msg['content']}\n")
+                else:
+                    self._mostrar("normal", f"Sofos (mobile): {msg['content']}\n\n")
 
     def _print_console(self, texto: str):
         """Espelha no console (PowerShell) o que aparece na janela — antes

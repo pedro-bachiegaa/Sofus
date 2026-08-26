@@ -14,6 +14,7 @@ from config import SOFOS_VIDEOS_ROOT
 from db import registrar_download
 from executaveis import localizar_executavel
 from galeria import ALVO_GALERIA
+from tarefas import variar
 
 # Vídeo curto (reel/short) baixa em segundos; isso é só uma rede de
 # segurança contra o processo travar pra sempre numa URL problemática.
@@ -125,7 +126,11 @@ def baixar_video(url: str) -> str:
     registrar_download("vídeo", pasta.name, url, pasta_relativa, [nome_arquivo] if nome_arquivo else [])
 
     if not nome_arquivo:
-        return f"Baixei o vídeo em {pasta_relativa}."
+        return variar(
+            f"Baixei o vídeo em {pasta_relativa}.",
+            f"Vídeo baixado, foi pra {pasta_relativa}.",
+            f"Pronto, salvei em {pasta_relativa}.",
+        )
 
     if _NOME_NAO_MESCLADO_PATTERN.search(nome_arquivo):
         aviso_ffmpeg = "" if ffmpeg_exe else " (não achei o ffmpeg instalado)"
@@ -135,7 +140,11 @@ def baixar_video(url: str) -> str:
             "confere o arquivo antes de assumir que está completo."
         )
 
-    return f"Baixei '{nome_arquivo}' em {pasta_relativa}."
+    return variar(
+        f"Baixei '{nome_arquivo}' em {pasta_relativa}.",
+        f"'{nome_arquivo}' baixado, ficou em {pasta_relativa}.",
+        f"Pronto, '{nome_arquivo}' salvo em {pasta_relativa}.",
+    )
 
 
 def resolver_download(texto: str, status_cb=lambda msg: None) -> str | None:

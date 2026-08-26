@@ -2,30 +2,37 @@
 #  VOZ.PY — Entrada e saída de voz do Sofos
 #
 #  O que esse arquivo faz:
-#  - ENTRADA: grava o microfone e converte pra texto (STT)
-#             usando faster-whisper (100% local, sem API)
-#  - SAÍDA:   fala o texto usando edge-tts (gratuito)
-#             ou ElevenLabs (premium, configurado no .env)
+#  - ENTRADA: grava o microfone (parando sozinho quando detecta
+#             silêncio) e converte pra texto (STT) usando
+#             faster-whisper (100% local, sem API)
+#  - SAÍDA:   fala o texto usando edge-tts (gratuito), Piper
+#             (neural, 100% local e gratuito) ou ElevenLabs
+#             (premium, configurado no .env)
 #
 #  Dependências:
-#    pip install faster-whisper sounddevice scipy pygame edge-tts
+#    pip install faster-whisper sounddevice scipy pygame edge-tts piper-tts
 #
 #  Como funciona o STT (Speech-to-Text):
-#    1. sounddevice grava o áudio do microfone
+#    1. sounddevice grava o áudio do microfone em chunks, medindo o
+#       volume (RMS) de cada um — para sozinho após alguns segundos
+#       de silêncio consecutivo (ou ao atingir a duração máxima)
 #    2. scipy salva em arquivo .wav temporário
 #    3. faster-whisper transcreve o áudio para texto
 #    4. o arquivo temporário é deletado
 #
 #  Como funciona o TTS (Text-to-Speech):
-#    1. edge-tts gera um arquivo .mp3 com a voz
+#    1. edge-tts/Piper gera um arquivo de áudio com a voz
 #    2. pygame toca o áudio
 #    3. o arquivo temporário é deletado
 # ============================================================
 
 import os
 import asyncio
+import queue
+import re
 import tempfile
 import threading
+from pathlib import Path
 
 import numpy as np
 import sounddevice as sd
@@ -33,6 +40,8 @@ import scipy.io.wavfile as wavfile
 from dotenv import load_dotenv
 
 load_dotenv()
+
+BASE_DIR = Path(__file__).resolve().parent
 
 # ── Configurações ─────────────────────────────────────────
 
@@ -46,17 +55,52 @@ WHISPER_TAMANHO = os.getenv("WHISPER_MODEL", "small")
 # Taxa de amostragem do microfone (16000 Hz é o padrão do Whisper)
 TAXA_AMOSTRAGEM = 16000
 
-# Duração padrão da gravação em segundos
-# (o usuário fala por esse tempo quando pressiona o botão)
-DURACAO_GRAVACAO = int(os.getenv("VOZ_DURACAO_GRAVACAO", "5"))
+# Detecção de silêncio (grava até a pessoa parar de falar, em vez de
+# duração fixa): volume abaixo de LIMIAR_SILENCIO por DURACAO_SILENCIO
+# segundos seguidos encerra a gravação. DURACAO_MAXIMA é uma trava de
+# segurança pra nunca gravar pra sempre se o mic captar ruído constante.
+LIMIAR_SILENCIO  = int(os.getenv("VOZ_LIMIAR_SILENCIO", "500"))
+DURACAO_SILENCIO = float(os.getenv("VOZ_DURACAO_SILENCIO", "1.5"))
+DURACAO_MAXIMA   = int(os.getenv("VOZ_DURACAO_MAXIMA", "30"))
 
 # Voz do edge-tts para português brasileiro
 # Outras opções: "pt-BR-AntonioNeural" (masculina)
 VOZ_EDGE = os.getenv("EDGE_VOICE", "pt-BR-FranciscaNeural")
 
+# Modelo de voz do Piper TTS (só usado se SOFOS_TTS_PROVIDER=piper).
+# Baixe o .onnx e o .onnx.json correspondente em
+# https://github.com/rhasspy/piper/blob/master/VOICES.md (ex: voz
+# "pt_BR-faber-medium") e aponte pro arquivo .onnx aqui. Caminho relativo
+# é resolvido a partir da pasta deste arquivo (não do diretório de onde o
+# processo foi iniciado — o widget pode ser aberto de qualquer lugar).
+VOZ_PIPER_MODELO = str(BASE_DIR / os.getenv("PIPER_VOICE_PATH", "voices/pt_BR-faber-medium.onnx"))
+
+# Voicebox (voz clonada, local — https://voicebox.sh, só usado se
+# SOFOS_TTS_PROVIDER=voicebox). Ao contrário dos outros provedores, é um
+# app separado rodando em segundo plano: o Sofos só dispara o pedido via
+# HTTP, quem toca o áudio é o próprio Voicebox. Precisa estar aberto.
+VOICEBOX_URL        = os.getenv("VOICEBOX_URL", "http://127.0.0.1:17493")
+VOICEBOX_PERFIL     = os.getenv("VOICEBOX_PROFILE", "Jarvis")
+
 # Configuração do ElevenLabs (se SOFOS_TTS_PROVIDER=elevenlabs)
 ELEVENLABS_KEY     = os.getenv("SOFOS_ELEVENLABS_API_KEY", "")
 TTS_PROVIDER       = os.getenv("SOFOS_TTS_PROVIDER", "edge")
+
+# Velocidade da fala ao ler o login do Sala do Futuro (ver
+# falar_login_sala_futuro) — mais devagar que o normal (1.0) pra dar
+# tempo de anotar RA/Dígito/Senha de ouvido. Só tem efeito no edge-tts e
+# no Piper; ElevenLabs e Voicebox não expõem controle de velocidade
+# nessas APIs, então falam na velocidade normal mesmo.
+VELOCIDADE_LOGIN_SALA_FUTURO = float(os.getenv("VOZ_VELOCIDADE_LOGIN", "0.7"))
+
+# Resumo antes de falar: respostas curtas (confirmações, status) são
+# faladas do jeito que vieram; respostas longas (parágrafos, listas)
+# passam antes pelo modelo rápido do Ollama (o mesmo já usado pra
+# planejar ferramentas de arquivo) pra virar 1-2 frases faladas — a
+# versão em texto na tela continua completa, só a voz é resumida.
+OLLAMA_HOST              = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+MODELO_RESUMO_FALA       = os.getenv("OLLAMA_FILE_PLANNING_MODEL", "llama3.2:3b")
+LIMIAR_RESUMO_FALA       = int(os.getenv("VOZ_LIMIAR_RESUMO", "220"))
 
 # ── Modelo Whisper (carregado só quando necessário) ───────
 
@@ -88,21 +132,28 @@ def _obter_modelo():
 
 def gravar_audio(segundos: int = None) -> np.ndarray:
     """
-    Grava áudio do microfone por um tempo determinado.
+    Grava áudio do microfone.
 
     Parâmetros:
-        segundos → duração da gravação (usa DURACAO_GRAVACAO se None)
+        segundos → se passado, grava por essa duração fixa (comportamento
+                    antigo). Se None (padrão), grava até detectar que a
+                    pessoa parou de falar (silêncio), até no máximo
+                    DURACAO_MAXIMA segundos.
 
     Retorna:
-        Array numpy com os dados de áudio
+        Array numpy com os dados de áudio (float32, formato do Whisper)
     """
-    dur = segundos or DURACAO_GRAVACAO
-    print(f"  🎤 Gravando por {dur} segundos... (fale agora!)")
+    if segundos is not None:
+        return _gravar_duracao_fixa(segundos)
+    return _gravar_ate_silencio()
 
-    # sd.rec grava o áudio do microfone
-    # int(dur * TAXA_AMOSTRAGEM) = número total de amostras
+
+def _gravar_duracao_fixa(segundos: int) -> np.ndarray:
+    """Grava por uma duração fixa em segundos, sem detectar silêncio."""
+    print(f"  🎤 Gravando por {segundos} segundos... (fale agora!)")
+
     audio = sd.rec(
-        int(dur * TAXA_AMOSTRAGEM),
+        int(segundos * TAXA_AMOSTRAGEM),
         samplerate=TAXA_AMOSTRAGEM,
         channels=1,       # mono (1 canal é suficiente)
         dtype="float32"   # formato float32 para o Whisper
@@ -111,6 +162,47 @@ def gravar_audio(segundos: int = None) -> np.ndarray:
 
     print("  ✓ Gravação concluída!")
     return audio.flatten()  # transforma de [[val]] para [val]
+
+
+def _gravar_ate_silencio() -> np.ndarray:
+    """
+    Grava em chunks de 0.5s, medindo o volume (RMS) de cada um. Só começa
+    a contar silêncio DEPOIS de detectar que a pessoa falou algo — sem
+    isso, a pausa natural antes de começar a falar já derrubaria a
+    gravação. Para quando junta DURACAO_SILENCIO segundos de silêncio
+    seguidos após a fala, ou ao atingir DURACAO_MAXIMA (trava de
+    segurança).
+    """
+    print("  🎤 Ouvindo... (fale seu comando)")
+
+    duracao_chunk = 0.5
+    tamanho_chunk = int(TAXA_AMOSTRAGEM * duracao_chunk)
+    chunks_silencio_max = max(1, round(DURACAO_SILENCIO / duracao_chunk))
+    chunks_max = max(1, round(DURACAO_MAXIMA / duracao_chunk))
+
+    frames = []
+    chunks_silencio = 0
+    houve_fala = False
+
+    with sd.InputStream(samplerate=TAXA_AMOSTRAGEM, channels=1, dtype="int16") as stream:
+        for _ in range(chunks_max):
+            chunk, _ = stream.read(tamanho_chunk)
+            frames.append(chunk)
+
+            rms = np.sqrt(np.mean(np.square(chunk.astype(np.float32))))
+            if rms >= LIMIAR_SILENCIO:
+                houve_fala = True
+                chunks_silencio = 0
+            elif houve_fala:
+                chunks_silencio += 1
+                if chunks_silencio >= chunks_silencio_max:
+                    break
+
+    print("  ✓ Silêncio detectado, gravação concluída!" if houve_fala else "  ✓ Gravação concluída!")
+
+    # int16 (-32768..32767) → float32 (-1.0..1.0), formato que o Whisper espera
+    audio_int16 = np.concatenate(frames, axis=0).flatten()
+    return audio_int16.astype(np.float32) / 32768.0
 
 
 def transcrever(audio: np.ndarray) -> str:
@@ -150,8 +242,8 @@ def ouvir(segundos: int = None) -> str:
     Função principal: grava e transcreve em uma chamada só.
 
     Uso:
-        texto = ouvir()         # grava por DURACAO_GRAVACAO segundos
-        texto = ouvir(10)       # grava por 10 segundos
+        texto = ouvir()         # grava até detectar silêncio (padrão)
+        texto = ouvir(10)       # grava por 10 segundos fixos
     """
     audio = gravar_audio(segundos)
     return transcrever(audio)
@@ -159,32 +251,208 @@ def ouvir(segundos: int = None) -> str:
 
 # ── Funções de saída (TTS) ────────────────────────────────
 
-def falar(texto: str):
-    """
-    Faz o Sofos falar o texto em voz alta.
+_fila_falar = queue.Queue()
+_worker_fala_lock = threading.Lock()
+_worker_fala_rodando = False
 
-    Usa ElevenLabs se configurado, senão usa edge-tts (gratuito).
-    Roda em thread separada pra não travar a interface.
+
+def falar(texto: str, _pular_remocao_login: bool = False, velocidade: float = 1.0):
+    """
+    Faz o Sofos falar o texto em voz alta — ENFILEIRADO: se chegar mais de
+    uma fala rápido (ex: progresso passo a passo de uma tarefa, curso a
+    curso), elas tocam uma de cada vez, em ordem, nunca sobrepostas (antes
+    cada chamada virava sua própria thread e tocava ao mesmo tempo das
+    outras, uma por cima da outra).
+
+    Usa ElevenLabs, Piper ou Voicebox se configurado (SOFOS_TTS_PROVIDER),
+    senão usa edge-tts (gratuito, padrão). Se o texto for longo, resume
+    antes de falar (ver _resumir_para_fala). Não trava a interface — quem
+    chama só põe na fila e segue, uma única thread de fundo consome.
+
+    velocidade: 1.0 = normal, <1.0 = mais devagar (ex: 0.7 = 70% da
+    velocidade). Só tem efeito no edge-tts e no Piper.
+
+    _pular_remocao_login: uso interno de falar_login_sala_futuro() — o
+    texto ali JÁ É o login que o Pedro pediu explicitamente pra ouvir,
+    então não faz sentido filtrar ele de novo (senão nunca falaria nada).
     """
     if TTS_PROVIDER == "elevenlabs" and ELEVENLABS_KEY:
-        threading.Thread(target=_falar_elevenlabs, args=(texto,), daemon=True).start()
+        alvo = _falar_elevenlabs
+    elif TTS_PROVIDER == "piper":
+        alvo = _falar_piper
+    elif TTS_PROVIDER == "voicebox":
+        alvo = _falar_voicebox
     else:
-        threading.Thread(target=_falar_edge, args=(texto,), daemon=True).start()
+        alvo = _falar_edge
+
+    _garantir_worker_fala()
+    _fila_falar.put((texto, alvo, _pular_remocao_login, velocidade))
 
 
-def _falar_edge(texto: str):
+def _garantir_worker_fala():
+    """Inicia a thread que consome a fila de falas — uma vez só (lazy)."""
+    global _worker_fala_rodando
+    with _worker_fala_lock:
+        if _worker_fala_rodando:
+            return
+        _worker_fala_rodando = True
+        threading.Thread(target=_worker_fala, daemon=True).start()
+
+
+def _worker_fala():
+    """Consome a fila e fala uma mensagem de cada vez — cada _falar_*
+    (edge/piper/elevenlabs) bloqueia até o áudio terminar de tocar
+    (playsound é síncrono), então processar em série aqui garante que a
+    próxima fala só começa depois da anterior acabar."""
+    while True:
+        texto, sintetizar, pular_login, velocidade = _fila_falar.get()
+        try:
+            _falar_um(texto, sintetizar, pular_login, velocidade)
+        except Exception as e:
+            print(f"  ✗ Erro ao falar: {e}")
+        finally:
+            _fila_falar.task_done()
+
+
+def _falar_um(texto: str, sintetizar, pular_remocao_login: bool = False, velocidade: float = 1.0):
+    """Remove URLs e o login do Sala do Futuro (nunca fazem sentido/são
+    seguros falados em voz alta) e resume o texto se for longo, só então
+    chama a síntese de voz."""
+    texto = _remover_urls(texto)
+    if not pular_remocao_login:
+        texto = _remover_login_sala_futuro(texto)
+    sintetizar(_resumir_para_fala(texto), velocidade)
+
+
+# RA/Dígito/Senha (login do Sala do Futuro, ver tarefas.ler_login) nunca
+# são falados por padrão — dado sensível, sem motivo pra sair pelas caixas
+# de som. Formato exato gravado por _normalizar_login em tarefas.py: 3
+# linhas, "RA: valor" / "Digito: valor" / "Senha: valor".
+#
+# De propósito restrito só a ESSE dado (não um mecanismo genérico de
+# "qualquer coisa sensível") — falar_login_sala_futuro()/"fala pra mim"
+# só deve valer pro login do Sala do Futuro por enquanto.
+_BLOCO_LOGIN_SALA_FUTURO_PATTERN = re.compile(
+    r"\n*R\.?A\.?:\s*\S+\s*\nD[ií]gito:\s*\S+\s*\nSenha:\s*\S+\s*",
+    re.IGNORECASE,
+)
+
+# Guarda o último login do Sala do Futuro que ficou de fora da fala, pra
+# "fala pra mim"/"diga pra mim" (ver widget.py) conseguir recuperar e
+# falar só isso, quando pedido explicitamente logo em seguida.
+_ultimo_login_sala_futuro = None
+
+
+def _remover_login_sala_futuro(texto: str) -> str:
+    global _ultimo_login_sala_futuro
+    m = _BLOCO_LOGIN_SALA_FUTURO_PATTERN.search(texto)
+    if not m:
+        return texto
+    _ultimo_login_sala_futuro = m.group(0).strip()
+    return (texto[:m.start()] + texto[m.end():]).strip()
+
+
+def _com_pausas_entre_campos(bloco: str) -> str:
+    """Acrescenta um ponto final em cada linha (RA/Dígito/Senha) SÓ na
+    versão que vai pra síntese — sem isso o TTS não pausa direito entre um
+    campo e outro, saindo tudo colado ("...cento e trinta e quatro mil
+    quatrocentos e oitenta e oito Digito X Senha..."). Não altera
+    _ultimo_login_sala_futuro nem nada que apareça em texto na tela."""
+    linhas = [l for l in bloco.splitlines() if l.strip()]
+    return "\n".join(l if l.endswith((".", "!", "?")) else l + "." for l in linhas)
+
+
+def falar_login_sala_futuro() -> bool:
+    """Fala o último login do Sala do Futuro que ficou de fora da
+    narração (ver _remover_login_sala_futuro) — usado quando o Pedro pede
+    explicitamente "fala pra mim"/"diga pra mim" logo depois. Mais devagar
+    que o normal (VELOCIDADE_LOGIN_SALA_FUTURO), com uma pausa entre
+    RA/Dígito/Senha (ver _com_pausas_entre_campos), pra dar tempo de
+    anotar de ouvido. Retorna False (e não fala nada) se não havia nenhum
+    login guardado pra essa sessão."""
+    if not _ultimo_login_sala_futuro:
+        return False
+    falar(
+        _com_pausas_entre_campos(_ultimo_login_sala_futuro),
+        _pular_remocao_login=True,
+        velocidade=VELOCIDADE_LOGIN_SALA_FUTURO,
+    )
+    return True
+
+
+# Cobre o padrão comum das respostas prontas ("Servidor aberto —
+# http://..."), removendo a cláusula inteira (conector + URL) em vez de só
+# a URL — senão sobraria um "—" ou ":" pendurado no fim da frase.
+_URL_CLAUSULA_FINAL = re.compile(r"\s*[-–—:]\s*[^-–—:]*?https?://\S+\.?\s*$")
+_URL_QUALQUER = re.compile(r"https?://\S+")
+
+
+def _remover_urls(texto: str) -> str:
+    """URL não serve pra nada falada em voz alta (o TTS soletra ou lê
+    palavra por palavra) — removida antes de falar, mas continua normal
+    no texto da tela pra quem quiser clicar/copiar."""
+    sem_url = _URL_CLAUSULA_FINAL.sub(".", texto.rstrip())
+    # Qualquer URL que sobrar fora desse padrão (não deveria, mas melhor
+    # não arriscar) vira "o link" em vez de ser lida crua.
+    sem_url = _URL_QUALQUER.sub("o link", sem_url)
+    return sem_url.strip()
+
+
+def _resumir_para_fala(texto: str) -> str:
+    """
+    Textos curtos (confirmações, status) são falados como vieram. Textos
+    longos passam pelo modelo rápido do Ollama (o mesmo usado pra
+    planejar ferramentas de arquivo) e viram um resumo de 1-2 frases,
+    como se o Sofos estivesse explicando de viva voz o que entendeu —
+    sem listas, sem formatação. Se o resumo falhar por qualquer motivo
+    (Ollama fora do ar, etc.), fala o texto original em vez de ficar mudo.
+    """
+    texto = texto.strip()
+    if len(texto) <= LIMIAR_RESUMO_FALA:
+        return texto
+
+    try:
+        import ollama
+        cliente = ollama.Client(host=OLLAMA_HOST)
+        resposta = cliente.chat(
+            model=MODELO_RESUMO_FALA,
+            messages=[{
+                "role": "user",
+                "content": (
+                    "Resuma a resposta abaixo em até duas frases curtas, "
+                    "em português, como se estivesse explicando de viva voz "
+                    "o que você entendeu — sem listas, sem formatação, só "
+                    "o essencial:\n\n" + texto
+                ),
+            }],
+        )
+        resumo = resposta["message"]["content"].strip()
+        return resumo or texto
+    except Exception:
+        return texto
+
+
+def _velocidade_para_edge(velocidade: float) -> str:
+    """Converte um multiplicador de velocidade (1.0 = normal) pro formato
+    de porcentagem do edge-tts (ex: 0.7 -> "-30%")."""
+    percent = round((velocidade - 1.0) * 100)
+    sinal = "+" if percent >= 0 else ""
+    return f"{sinal}{percent}%"
+
+
+def _falar_edge(texto: str, velocidade: float = 1.0):
     """
     Síntese de voz usando edge-tts (voz neural Microsoft, qualidade boa).
     Toca o áudio com playsound3 (funciona no Python 3.14, sem pygame).
     """
     import asyncio
     import edge_tts
-    from playsound import playsound
+    from playsound3 import playsound
 
     async def _gerar():
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
             nome = f.name
-        comunicador = edge_tts.Communicate(texto, VOZ_EDGE)
+        comunicador = edge_tts.Communicate(texto, VOZ_EDGE, rate=_velocidade_para_edge(velocidade))
         await comunicador.save(nome)
         return nome
 
@@ -199,10 +467,119 @@ def _falar_edge(texto: str):
             pass
 
 
-def _falar_elevenlabs(texto: str):
+_voz_piper = None
+
+
+def _obter_voz_piper():
+    """Carrega o modelo Piper na primeira vez (lazy loading), como o Whisper."""
+    global _voz_piper
+
+    if _voz_piper is None:
+        from piper import PiperVoice
+        print(f"  → Carregando voz Piper ({VOZ_PIPER_MODELO})...")
+        _voz_piper = PiperVoice.load(VOZ_PIPER_MODELO)
+        print("  ✓ Voz Piper carregada!")
+
+    return _voz_piper
+
+
+def _falar_piper(texto: str, velocidade: float = 1.0):
+    """
+    Síntese de voz usando Piper TTS — neural e, ao contrário do edge-tts
+    e do ElevenLabs, roda 100% localmente sem chamar API nenhuma (nem
+    key, nem internet, nem custo por uso). Requer o modelo .onnx baixado
+    manualmente (ver VOZ_PIPER_MODELO / PIPER_VOICE_PATH).
+
+    velocidade < 1.0 fala mais devagar via length_scale (no Piper, quanto
+    maior o length_scale, mais devagar — por isso é o valor base do
+    próprio modelo dividido pela velocidade, não multiplicado).
+    """
+    import wave
+    from piper import SynthesisConfig
+    from playsound3 import playsound
+
+    try:
+        voz = _obter_voz_piper()
+    except FileNotFoundError:
+        print(f"  ✗ Modelo Piper não encontrado em '{VOZ_PIPER_MODELO}', usando edge-tts...")
+        _falar_edge(texto, velocidade)
+        return
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+        nome = f.name
+
+    syn_config = None
+    if velocidade != 1.0:
+        base = voz.config.length_scale or 1.0
+        syn_config = SynthesisConfig(length_scale=base / velocidade)
+
+    with wave.open(nome, "wb") as wav_file:
+        voz.synthesize_wav(texto, wav_file, syn_config=syn_config)
+
+    try:
+        playsound(nome)
+    finally:
+        try:
+            os.unlink(nome)
+        except Exception:
+            pass
+
+
+def _falar_voicebox(texto: str, velocidade: float = 1.0):
+    """
+    Síntese de voz usando o Voicebox (voz clonada, local, motor Qwen via
+    o perfil configurado em VOICEBOX_PROFILE). Diferente dos outros
+    provedores, quem toca o áudio é o próprio Voicebox — aqui só
+    disparamos o pedido HTTP e retornamos; não baixa nem toca arquivo
+    (depende de "autoplay_on_generate" estar ligado nas configurações
+    do Voicebox — vem ligado por padrão).
+
+    Usa /generate (não /speak) forçando language="pt" e engine="qwen"
+    explicitamente: o endpoint /speak ignora o idioma configurado no
+    perfil e sempre gera em inglês (bug do Voicebox), o que dá um
+    sotaque pesado em texto português. /generate respeita o parâmetro.
+
+    A geração é bem mais lenta que edge/Piper (dezenas de segundos numa
+    CPU sem GPU). Se o Voicebox não estiver aberto, cai pro edge-tts.
+
+    velocidade: ignorado — a API do Voicebox usada aqui não expõe
+    controle de velocidade; existe só pra manter a assinatura igual à
+    dos outros provedores (ver falar()).
+    """
+    import requests
+
+    try:
+        perfis = requests.get(f"{VOICEBOX_URL}/profiles", timeout=10).json()
+        perfil = next(
+            (p for p in perfis if p["name"].lower() == VOICEBOX_PERFIL.lower()), None
+        )
+        if perfil is None:
+            raise ValueError(f"perfil '{VOICEBOX_PERFIL}' não encontrado no Voicebox")
+
+        resposta = requests.post(
+            f"{VOICEBOX_URL}/generate",
+            json={
+                "text": texto,
+                "profile_id": perfil["id"],
+                "language": "pt",
+                "engine": "qwen",
+            },
+            timeout=10,
+        )
+        resposta.raise_for_status()
+    except Exception as e:
+        print(f"  ✗ Voicebox indisponível ({e}), usando edge-tts...")
+        _falar_edge(texto, velocidade)
+
+
+def _falar_elevenlabs(texto: str, velocidade: float = 1.0):
     """
     Síntese de voz usando ElevenLabs (qualidade premium).
     Requer SOFOS_ELEVENLABS_API_KEY no .env
+
+    velocidade: ignorado — o endpoint do ElevenLabs usado aqui não tem
+    parâmetro de velocidade documentado (mesma limitação já anotada em
+    tts.py).
     """
     try:
         from elevenlabs.client import ElevenLabs
@@ -218,7 +595,7 @@ def _falar_elevenlabs(texto: str):
 
     except Exception as e:
         print(f"  ✗ ElevenLabs falhou ({e}), usando edge-tts...")
-        _falar_edge(texto)
+        _falar_edge(texto, velocidade)
 
 
 # ── Teste direto ──────────────────────────────────────────
@@ -236,6 +613,6 @@ if __name__ == "__main__":
     time.sleep(4)  # aguarda a voz terminar
 
     print()
-    print("Testando STT (entrada de voz)...")
-    texto = ouvir(5)
+    print("Testando STT (entrada de voz, para sozinho no silêncio)...")
+    texto = ouvir()
     print(f"Você disse: {texto}")

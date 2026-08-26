@@ -3,16 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#05070d" />
   <title>Sofos Remoto</title>
-  <link rel="stylesheet" href="/static/mobile/style.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700&family=Rajdhani:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/mobile/style.css?v=2" />
 </head>
 <body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow" aria-hidden="true"></div>
+
   <header>
-    <h1>Sofos Remoto</h1>
+    <div class="core"><span class="core-ring"></span></div>
+    <div class="brand">
+      <h1>SOFOS</h1>
+      <span class="tag">terminal remoto</span>
+    </div>
   </header>
 
   <main>
-    <section id="login-screen">
+    <section id="login-screen" class="panel">
+      <div class="panel-head">
+        <span class="dot"></span>
+        <span>acesso restrito</span>
+      </div>
       <form id="login-form">
         <label for="pin-input">PIN de acesso</label>
         <input id="pin-input" type="password" inputmode="numeric" autocomplete="off" required />
@@ -21,22 +39,24 @@
       </form>
     </section>
 
-    <section id="dashboard" hidden>
-      <p id="dashboard-status"></p>
+    <section id="dashboard" class="panel" hidden>
+      <div class="panel-head">
+        <span class="dot dot-online"></span>
+        <p id="dashboard-status"></p>
+      </div>
 
       <div id="chat-log" aria-live="polite"></div>
       <p id="chat-status" class="hint"></p>
 
       <form id="chat-form">
         <input id="chat-input" type="text" placeholder="Digite uma mensagem..." autocomplete="off" required />
-        <button type="submit">Enviar</button>
+        <button type="submit" class="send-button" aria-label="Enviar">›</button>
       </form>
 
-      <p class="hint">Câmera e histórico do Arduino chegam nas próximas fases.</p>
-      <button id="logout-button" type="button">Sair</button>
+      <button id="logout-button" type="button">Encerrar sessão</button>
     </section>
   </main>
 
-  <script src="/static/mobile/main.js"></script>
+  <script src="/static/mobile/main.js?v=2"></script>
 </body>
 </html>

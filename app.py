@@ -61,7 +61,11 @@ def hud() -> FileResponse:
 
 @app.get("/mobile")
 def mobile() -> FileResponse:
-    return FileResponse("static/mobile/index.html")
+    # no-store pra celular nunca servir uma versão antiga da página em cache
+    # — os assets (style.css/main.js) têm ?v= pra forçar recarregar quando
+    # a gente muda o visual; sem isso o navegador manteve o HTML antigo
+    # mesmo depois do CSS ser reescrito.
+    return FileResponse("static/mobile/index.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/history")

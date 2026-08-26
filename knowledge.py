@@ -1,9 +1,11 @@
 import re
 import sqlite3
 
+import lxml.html
 import requests
 
 from db import get_connection
+from tarefas import variar
 
 WIKI_API_URL = "https://pt.wikipedia.org/w/api.php"
 WIKI_HEADERS = {
@@ -198,6 +200,61 @@ def learn_from_wikipedia(topic: str) -> str:
     )
 
 
+def _fetch_pagina(url: str) -> str | None:
+    """Busca uma página web comum (não precisa ser Wikipedia) e extrai o
+    texto visível. Remove script/style/nav/header/footer quando a página
+    usa essas tags semânticas — sites que fazem o menu com <div> comum
+    passam batido, então um pouco de ruído de navegação no início do
+    texto é esperado (aceitável: os chunks de menu não batem em nenhuma
+    busca de verdade, só ocupam espaço)."""
+    try:
+        response = requests.get(url, headers=WIKI_HEADERS, timeout=20)
+        response.raise_for_status()
+    except Exception:
+        return None
+    try:
+        arvore = lxml.html.fromstring(response.content)
+    except Exception:
+        return None
+    for tag in arvore.xpath("//script | //style | //nav | //header | //footer | //noscript"):
+        tag.drop_tree()
+    linhas = [linha.strip() for linha in arvore.text_content().splitlines()]
+    # Menu/rodapé vira uma linha por item ("2016", "Início", "Facebook"...)
+    # — nenhuma frase de verdade tem só um número ou menos de 4 palavras,
+    # então isso filtra a maior parte sem arriscar cortar conteúdo real.
+    texto = "\n".join(
+        linha for linha in linhas
+        if linha and not linha.isdigit() and len(linha.split()) >= 4
+    )
+    return texto or None
+
+
+def ensinar_de_url(url: str, topico: str) -> str:
+    """Busca uma página qualquer (não Wikipedia) e guarda o texto extraído
+    na base de conhecimento sob `topico` — mesma tabela/busca de
+    learn_from_wikipedia, só que a fonte é uma URL escolhida na mão em vez
+    do artigo da Wikipédia sobre o tópico."""
+    texto = _fetch_pagina(url)
+    if texto is None:
+        return f"Não consegui acessar {url}."
+
+    chunks = _chunk_text(texto)
+
+    conn = get_connection()
+    conn.executemany(
+        "INSERT INTO knowledge (topic, chunk) VALUES (?, ?)",
+        [(topico, chunk) for chunk in chunks],
+    )
+    conn.commit()
+    conn.close()
+
+    return variar(
+        f"Estudei a página sobre '{topico}' e guardei {len(chunks)} trechos na base de conhecimento.",
+        f"Aprendi sobre '{topico}' — {len(chunks)} trechos guardados na base de conhecimento.",
+        f"Pronto, li sobre '{topico}' e salvei {len(chunks)} trechos.",
+    )
+
+
 def learn_topic_deeply(topic: str, max_articles: int = 10) -> str:
     """Breadth-first crawl starting from `topic`: learns the seed article,
     then follows its outgoing links to learn related articles too, up to
@@ -248,7 +305,11 @@ def learn_topic_deeply(topic: str, max_articles: int = 10) -> str:
         detail = f" e mais {len(related_learned)} artigo(s) relacionado(s) ({', '.join(related_learned)})"
     else:
         detail = ", sem artigos relacionados encontrados"
-    return f"Estudei a fundo sobre '{real_title}'{detail}."
+    return variar(
+        f"Estudei a fundo sobre '{real_title}'{detail}.",
+        f"Aprofundei em '{real_title}'{detail}.",
+        f"Pronto, mergulhei em '{real_title}'{detail}.",
+    )
 
 
 def search_knowledge(query: str, max_results: int = 5) -> str:
@@ -276,3 +337,82 @@ def count_knowledge_chunks() -> int:
     count = conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
     conn.close()
     return count
+
+
+# ── Ensino manual ("aprende sobre X que Y") ──────────────────
+# Diferente de extrair_aprendizado em tarefas.py (fatos sobre o Pedro,
+# escritos em aprendizados/pedro.md): isso é conhecimento geral sobre um
+# tópico qualquer (ex: video game), guardado na mesma tabela FTS5 que
+# learn_from_wikipedia usa — Pedro ensina na mão, sem precisar de artigo da
+# Wikipédia pra cada coisa pequena que quer que o Sofos saiba.
+_ENSINAR_PATTERN = re.compile(
+    r"\b(?:aprend\w*|ensin\w*|anot\w*)\s+sobre\s+(.+?)\s+que\s+(.+)",
+    re.IGNORECASE,
+)
+
+
+def extrair_ensinamento(texto: str) -> tuple[str, str] | None:
+    """'aprende/ensina/anota sobre <tópico> que <fato>' -> (tópico, fato),
+    ou None se o texto não é esse tipo de pedido."""
+    match = _ENSINAR_PATTERN.search(texto)
+    if not match:
+        return None
+    topico, conteudo = match.group(1).strip(), match.group(2).strip()
+    if not topico or not conteudo:
+        return None
+    return topico, conteudo
+
+
+def ensinar_conhecimento(topico: str, conteudo: str) -> str:
+    """Guarda um fato ensinado na mão na mesma base de conhecimento de
+    learn_from_wikipedia — depois disso, buscar_conhecimento_relevante()
+    consegue achar e trazer pro contexto de conversas futuras."""
+    conn = get_connection()
+    conn.execute("INSERT INTO knowledge (topic, chunk) VALUES (?, ?)", (topico, conteudo))
+    conn.commit()
+    conn.close()
+    return f"Aprendi: {topico} — {conteudo}"
+
+
+# ── Recuperação automática pra conversa comum ────────────────
+# Busca leve e 100% local (sem chamar modelo nenhum) por conhecimento
+# relevante pra mensagem atual. Se achar algo, quem usa o resultado é o
+# modelo principal — aqui é o oposto do padrão "nunca deixa o modelo
+# narrar" usado pra números/fatos exatos (banco.py/historico.py): o
+# objetivo aqui É o modelo conversar sobre o assunto com naturalidade, não
+# repetir um valor exato, então injetar o trecho no contexto e deixar o
+# modelo compor a resposta é o comportamento certo.
+_STOPWORDS = {
+    "a", "o", "as", "os", "de", "da", "do", "das", "dos", "que", "e", "é",
+    "um", "uma", "uns", "umas", "em", "no", "na", "nos", "nas", "pra",
+    "para", "por", "com", "sobre", "quem", "qual", "quais", "quando",
+    "onde", "como", "porque", "se", "ele", "ela", "eles", "elas", "eu",
+    "voce", "você", "seu", "sua", "me", "te", "lhe", "ser", "estar", "ter",
+    "muito", "mais", "menos", "tambem", "também", "ja", "já", "isso",
+    "esse", "essa", "aquilo",
+    # Saudação/conversa fiada — sem isso "bom dia" virava uma busca real
+    # ("bom" OR "dia") que batia em centenas de trechos irrelevantes já
+    # ensinados (Nintendo etc.), inflando o prompt e a demora à toa.
+    "bom", "boa", "bem", "dia", "dias", "noite", "noites", "tarde",
+    "tardes", "oi", "ola", "olá", "tudo", "obrigado", "obrigada", "valeu",
+    "tchau", "ei", "opa", "beleza",
+}
+
+
+def _palavras_chave(texto: str) -> list[str]:
+    palavras = re.findall(r"\w+", texto.lower())
+    return [p for p in palavras if p not in _STOPWORDS and len(p) > 2]
+
+
+def buscar_conhecimento_relevante(texto: str, max_results: int = 3) -> str | None:
+    """None se não achar nada relevante (ou não tiver palavra-chave útil
+    pra buscar) — nesse caso a conversa segue normal, sem custo extra
+    nenhum (é só uma consulta FTS local, não uma chamada de modelo)."""
+    palavras = _palavras_chave(texto)
+    if not palavras:
+        return None
+    query = " OR ".join(palavras[:8])
+    resultado = search_knowledge(query, max_results=max_results)
+    if resultado.startswith("Nada encontrado"):
+        return None
+    return resultado
