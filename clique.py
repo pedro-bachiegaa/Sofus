@@ -18,9 +18,9 @@
 #  Isso evita que o programa fique clicando descontrolado.
 # ============================================================
 
+import os
 import re
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -276,6 +276,16 @@ YOOSEE_TITULO = "Yoosee"
 #   schtasks /create /tn "SofosAbrirYoosee" /tr "C:\Users\<user>\sofos_abrir_yoosee.bat" /sc onlogon /rl highest /f
 YOOSEE_TAREFA_AGENDADA = "SofosAbrirYoosee"
 
+# Mesma ideia da tarefa acima, mas pra focar/maximizar a janela do Yoosee
+# (ShowWindow/SetForegroundWindow só funcionam contra a janela elevada do
+# Yoosee se quem chama TAMBÉM for elevado — UIPI). O widget.py agora roda
+# SEM admin (WebView2 quebra clique/teclado se o app roda elevado — ver
+# yoosee_focar_helper.py), então esse pedacinho específico virou uma
+# tarefa agendada própria, disparada sob demanda:
+#   schtasks /create /tn "SofosFocarYoosee" /tr "\"<venv>\python.exe\" \"<pasta do projeto>\yoosee_focar_helper.py\"" /sc onlogon /rl highest /f
+YOOSEE_TAREFA_FOCAR = "SofosFocarYoosee"
+_RESULTADO_FOCAR_YOOSEE = Path(os.environ.get("TEMP", ".")) / "sofos_focar_yoosee_resultado.txt"
+
 
 def _yoosee_rodando() -> bool:
     saida = subprocess.run(
@@ -300,6 +310,18 @@ def _encontrar_janela_yoosee():
     menor candidata que sobrar. Retorna None se não achar nenhuma."""
     import win32gui
 
+    # Atalho mais confiável que o filtro de tamanho: se a janela EM FOCO
+    # agora é uma "Yoosee" visível, é ela — sem precisar adivinhar por
+    # tamanho. Importa porque depois de _focar_yoosee MAXIMIZAR a janela
+    # real, o tamanho dela passa a bater no mesmo filtro que existe pra
+    # REJEITAR uma janela fantasma do tamanho do monitor inteiro (testado
+    # na prática: sem isso, a busca parava de achar a janela certa assim
+    # que ela ficava maximizada — GetForegroundWindow não tem esse problema,
+    # ela literalmente ACABOU de ser trazida pro foco por _focar_yoosee).
+    foreground = win32gui.GetForegroundWindow()
+    if win32gui.GetWindowText(foreground) == YOOSEE_TITULO and win32gui.IsWindowVisible(foreground):
+        return foreground
+
     candidatas = []
 
     def _callback(hwnd, _lparam):
@@ -314,7 +336,14 @@ def _encontrar_janela_yoosee():
                 return True
             left, top, right, bottom = win32gui.GetWindowRect(hwnd)
             largura, altura = right - left, bottom - top
-            if 200 < largura < 1920 and 200 < altura < 1080:
+            # Limite superior alto de propósito (não mais "< 1920/1080"):
+            # uma janela MAXIMIZADA de verdade num monitor comum bate
+            # exatamente nesses valores (ou passa um pouco, dependendo da
+            # barra de tarefas) — testado na prática, o filtro antigo
+            # rejeitava a própria janela real assim que ela maximizava.
+            # Ainda exclui janela esticada por VÁRIOS monitores (some
+            # 3840+ de largura num setup de dois monitores 1920).
+            if 200 < largura <= 2600 and 200 < altura <= 1450:
                 candidatas.append((largura * altura, hwnd))
         return True
 
@@ -326,64 +355,86 @@ def _encontrar_janela_yoosee():
 
 
 def _focar_yoosee():
-    """Traz o Yoosee pra frente SEM redimensionar (restaura se estava
-    minimizado) e devolve o retângulo (left, top, right, bottom) atual da
-    janela, ou None se não achou."""
-    import win32con
-    import win32gui
+    """Restaura (se minimizado), MAXIMIZA e traz o Yoosee pra frente.
+    Devolve o retângulo (left, top, right, bottom) atual da janela já
+    maximizada, ou None se não achou (ou se a tarefa agendada não existe/
+    não responde a tempo).
 
+    Duplo clique na imagem só amplia a câmera dentro da janela (sai da
+    grade pra visão única) — testado na prática que isso NÃO redimensiona
+    a janela do app em si, então "tela cheia" de verdade precisa
+    maximizar a janela mesmo, via API do Windows (ShowWindow/
+    SetForegroundWindow) — e essas só funcionam contra a janela elevada
+    do Yoosee se quem chama TAMBÉM for elevado (UIPI). Antigamente isso
+    rodava direto aqui, com o widget.py inteiro elevado — mas WebView2 (a
+    UI nova) quebra clique/teclado quando o app roda como Administrador
+    (limitação conhecida do Chromium/WebView2, testado na prática), então
+    o widget voltou a rodar sem admin. Essa ação específica agora roda
+    num processo à parte, elevado, via a tarefa agendada
+    YOOSEE_TAREFA_FOCAR — ver yoosee_focar_helper.py pro porquê do
+    resultado ir e voltar por um arquivo em vez de subprocess.run direto."""
     hwnd = _encontrar_janela_yoosee()
     if not hwnd:
         return None
-    if win32gui.IsIconic(hwnd):
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-    win32gui.SetForegroundWindow(hwnd)
-    time.sleep(0.3)
-    return win32gui.GetWindowRect(hwnd)
 
+    _RESULTADO_FOCAR_YOOSEE.unlink(missing_ok=True)
+    subprocess.run(["schtasks", "/run", "/tn", YOOSEE_TAREFA_FOCAR], capture_output=True, text=True)
 
-def _duplo_clique_no_video(rect):
-    """Dá um duplo clique na imagem da câmera (dentro do painel de
-    vídeo). Roda como PROCESSO SEPARADO (camera_fullscreen_helper.py via
-    subprocess), não como código direto aqui dentro — testado
-    exaustivamente na prática: o pyautogui não move o cursor de verdade
-    quando chamado de dentro do processo do widget.py (causa não
-    identificada — descartado DPI, antivírus de terceiros, voz vs. texto
-    digitado, todos testados), mas funciona 100% das vezes como script
-    Python solto. Em vez de resolver o mistério, contorna ele rodando
-    num processo à parte.
-
-    (Tentativas anteriores de mover/maximizar a janela via arrasto ou
-    atalho de teclado esbarravam em UIPI — Windows bloqueia ação de
-    janela vinda de processo não-elevado contra janela elevada. Isso foi
-    resolvido de vez rodando o Sofos também elevado, ver
-    SofosIniciarAdmin — mas o pedido atual é só esse duplo clique.)
-
-    Retorna None se deu tudo certo, ou a mensagem de erro/diagnóstico do
-    subprocesso."""
-    left, top, right, bottom = rect
-    script = Path(__file__).resolve().parent / "camera_fullscreen_helper.py"
-    try:
-        resultado = subprocess.run(
-            [sys.executable, str(script), str(left), str(top), str(right), str(bottom)],
-            capture_output=True, text=True, timeout=15,
-        )
-        saida = (resultado.stdout or "").strip()
-        if resultado.returncode != 0:
-            return (resultado.stderr or "").strip() or saida or "processo separado falhou sem mensagem"
+    for _ in range(24):  # até ~6s esperando a tarefa elevada terminar
+        time.sleep(0.25)
+        if _RESULTADO_FOCAR_YOOSEE.exists():
+            break
+    else:
         return None
-    except Exception as e:
-        return f"{type(e).__name__}: {e}"
+
+    conteudo = _RESULTADO_FOCAR_YOOSEE.read_text(encoding="utf-8").strip()
+    _RESULTADO_FOCAR_YOOSEE.unlink(missing_ok=True)
+    if not conteudo.startswith("OK "):
+        return None
+    left, top, right, bottom = (int(n) for n in conteudo[3:].split(","))
+    return (left, top, right, bottom)
+
+
+YOOSEE_TAREFA_CLICAR = "SofosClicarYoosee"
+_RESULTADO_CLICAR_YOOSEE = Path(os.environ.get("TEMP", ".")) / "sofos_clicar_yoosee_resultado.txt"
+
+
+def _selecionar_e_abrir_video_yoosee():
+    """Clica na miniatura da câmera e dá duplo clique no vídeo pra ver ao
+    vivo — via yoosee_camera_helper.py, elevado, mesmo mecanismo de
+    tarefa agendada + arquivo de resultado do _focar_yoosee (ver
+    yoosee_camera_helper.py pro porquê: mexer o mouse dentro da janela
+    elevada do Yoosee só funciona de verdade se quem mexe também for
+    elevado — testado na prática depois do widget.py voltar a rodar sem
+    admin, o clique simplesmente não acontecia).
+
+    Retorna None se deu tudo certo, ou uma mensagem de erro/diagnóstico."""
+    _RESULTADO_CLICAR_YOOSEE.unlink(missing_ok=True)
+    subprocess.run(["schtasks", "/run", "/tn", YOOSEE_TAREFA_CLICAR], capture_output=True, text=True)
+
+    for _ in range(40):  # até ~10s (clique + espera de 4s de login/conexão + duplo clique)
+        time.sleep(0.25)
+        if _RESULTADO_CLICAR_YOOSEE.exists():
+            break
+    else:
+        return "a tarefa elevada não respondeu a tempo"
+
+    conteudo = _RESULTADO_CLICAR_YOOSEE.read_text(encoding="utf-8").strip()
+    _RESULTADO_CLICAR_YOOSEE.unlink(missing_ok=True)
+    if conteudo == "OK":
+        return None
+    return conteudo or "processo elevado falhou sem mensagem"
 
 
 def abrir_camera(nome: str = "Garagem") -> str:
-    """Abre o Yoosee (se ainda não estiver rodando), foca a janela, clica
-    na miniatura da câmera na lista de dispositivos — reafirma a seleção
-    mesmo se já estiver ao vivo, e tira de uma view de grade (múltiplos
-    canais) se estiver nela — e SÓ DEPOIS dá um duplo clique na imagem
-    da câmera (ordem importa: mexer na janela antes mudaria o
-    tamanho/posição e quebraria a conta de onde fica a miniatura). Usa a
-    posição da janela (não visão) pra calcular onde clicar — ver
+    """Abre o Yoosee (se ainda não estiver rodando), MAXIMIZA a janela e
+    foca ela (_focar_yoosee — ordem importa: maximiza primeiro, e só
+    então calcula onde clicar com base no retângulo já maximizado, senão
+    a miniatura/vídeo ficam nas coordenadas erradas), clica na miniatura
+    da câmera na lista de dispositivos — reafirma a seleção mesmo se já
+    estiver ao vivo, e tira de uma view de grade (múltiplos canais) se
+    estiver nela — e SÓ DEPOIS dá um duplo clique na imagem da câmera.
+    Usa a posição da janela (não visão) pra calcular onde clicar — ver
     comentário da seção acima.
     """
     if not YOOSEE_EXE.exists():
@@ -408,23 +459,9 @@ def abrir_camera(nome: str = "Garagem") -> str:
     if rect is None:
         return "Abri o Yoosee, mas não consegui achar a janela dele pra focar."
 
-    left, top, right, bottom = rect
-    largura = right - left
-    altura = bottom - top
-
-    thumb_x = left + int(largura * 0.075)
-    thumb_y = top + int(altura * 0.29)
-    pyautogui.moveTo(thumb_x, thumb_y, duration=DURACAO_MOVIMENTO)
-    pyautogui.click()
-    # Depois de clicar na câmera, ainda tem a tela de login do Yoosee +
-    # o delay de conexão até o vídeo ao vivo aparecer de verdade — sem
-    # esperar isso, maximizava/mexia na janela cedo demais, antes da
-    # câmera terminar de carregar.
-    time.sleep(4)
-
-    erro_clique = _duplo_clique_no_video(rect)
+    erro_clique = _selecionar_e_abrir_video_yoosee()
     if erro_clique:
-        return f"Abri a câmera {nome}, mas o duplo clique no vídeo falhou: {erro_clique}"
+        return f"Abri a câmera {nome}, mas não consegui clicar nela: {erro_clique}"
 
     return variar(
         f"Abri a câmera {nome} ao vivo.",

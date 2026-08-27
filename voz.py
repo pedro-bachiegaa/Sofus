@@ -43,6 +43,17 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent
 
+
+def _log(texto: str = "") -> None:
+    """print() seguro contra console não-UTF-8 (cp1252/cp437) — testado
+    na prática: um emoji (→/✓/✗) nesses prints derrubava a THREAD de fala
+    inteira com UnicodeEncodeError não tratado (widget.py._print_console
+    já tinha essa proteção, esses prints internos do voz.py não tinham)."""
+    try:
+        print(texto)
+    except UnicodeEncodeError:
+        print(texto.encode("ascii", errors="replace").decode("ascii"))
+
 # ── Configurações ─────────────────────────────────────────
 
 # Tamanho do modelo Whisper:
@@ -117,13 +128,13 @@ def _obter_modelo():
 
     if _modelo_whisper is None:
         from faster_whisper import WhisperModel
-        print(f"  → Carregando Whisper '{WHISPER_TAMANHO}' (primeira vez demora um pouco)...")
+        _log(f"  → Carregando Whisper '{WHISPER_TAMANHO}' (primeira vez demora um pouco)...")
         _modelo_whisper = WhisperModel(
             WHISPER_TAMANHO,
             device="cpu",        # usa CPU (sem precisar de GPU)
             compute_type="int8"  # int8 é mais rápido e usa menos memória
         )
-        print("  ✓ Whisper carregado e pronto!")
+        _log("  ✓ Whisper carregado e pronto!")
 
     return _modelo_whisper
 
@@ -150,7 +161,7 @@ def gravar_audio(segundos: int = None) -> np.ndarray:
 
 def _gravar_duracao_fixa(segundos: int) -> np.ndarray:
     """Grava por uma duração fixa em segundos, sem detectar silêncio."""
-    print(f"  🎤 Gravando por {segundos} segundos... (fale agora!)")
+    _log(f"  🎤 Gravando por {segundos} segundos... (fale agora!)")
 
     audio = sd.rec(
         int(segundos * TAXA_AMOSTRAGEM),
@@ -160,7 +171,7 @@ def _gravar_duracao_fixa(segundos: int) -> np.ndarray:
     )
     sd.wait()  # aguarda terminar de gravar
 
-    print("  ✓ Gravação concluída!")
+    _log("  ✓ Gravação concluída!")
     return audio.flatten()  # transforma de [[val]] para [val]
 
 
@@ -173,7 +184,7 @@ def _gravar_ate_silencio() -> np.ndarray:
     seguidos após a fala, ou ao atingir DURACAO_MAXIMA (trava de
     segurança).
     """
-    print("  🎤 Ouvindo... (fale seu comando)")
+    _log("  🎤 Ouvindo... (fale seu comando)")
 
     duracao_chunk = 0.5
     tamanho_chunk = int(TAXA_AMOSTRAGEM * duracao_chunk)
@@ -198,7 +209,7 @@ def _gravar_ate_silencio() -> np.ndarray:
                 if chunks_silencio >= chunks_silencio_max:
                     break
 
-    print("  ✓ Silêncio detectado, gravação concluída!" if houve_fala else "  ✓ Gravação concluída!")
+    _log("  ✓ Silêncio detectado, gravação concluída!" if houve_fala else "  ✓ Gravação concluída!")
 
     # int16 (-32768..32767) → float32 (-1.0..1.0), formato que o Whisper espera
     audio_int16 = np.concatenate(frames, axis=0).flatten()
@@ -233,7 +244,7 @@ def transcrever(audio: np.ndarray) -> str:
         # Sempre deleta o arquivo temporário
         os.unlink(nome_arquivo)
 
-    print(f"  ✓ Você disse: '{texto}'")
+    _log(f"  ✓ Você disse: '{texto}'")
     return texto
 
 
@@ -254,6 +265,18 @@ def ouvir(segundos: int = None) -> str:
 _fila_falar = queue.Queue()
 _worker_fala_lock = threading.Lock()
 _worker_fala_rodando = False
+
+# Callback opcional pra quem quiser saber quando a fala começa/termina (ex:
+# widget.py, pra acender o estado "falando" do núcleo holográfico) — None
+# por padrão, não afeta ninguém que não chamar definir_callback_estado_fala.
+_callback_estado_fala = None
+
+
+def definir_callback_estado_fala(callback) -> None:
+    """callback(falando: bool) — chamado True logo antes de tocar o áudio
+    de uma fala da fila, False logo depois. Passe None pra remover."""
+    global _callback_estado_fala
+    _callback_estado_fala = callback
 
 
 def falar(texto: str, _pular_remocao_login: bool = False, velocidade: float = 1.0):
@@ -306,12 +329,22 @@ def _worker_fala():
     próxima fala só começa depois da anterior acabar."""
     while True:
         texto, sintetizar, pular_login, velocidade = _fila_falar.get()
+        if _callback_estado_fala:
+            try:
+                _callback_estado_fala(True)
+            except Exception:
+                pass
         try:
             _falar_um(texto, sintetizar, pular_login, velocidade)
         except Exception as e:
-            print(f"  ✗ Erro ao falar: {e}")
+            _log(f"  ✗ Erro ao falar: {e}")
         finally:
             _fila_falar.task_done()
+            if _callback_estado_fala:
+                try:
+                    _callback_estado_fala(False)
+                except Exception:
+                    pass
 
 
 def _falar_um(texto: str, sintetizar, pular_remocao_login: bool = False, velocidade: float = 1.0):
@@ -476,9 +509,9 @@ def _obter_voz_piper():
 
     if _voz_piper is None:
         from piper import PiperVoice
-        print(f"  → Carregando voz Piper ({VOZ_PIPER_MODELO})...")
+        _log(f"  → Carregando voz Piper ({VOZ_PIPER_MODELO})...")
         _voz_piper = PiperVoice.load(VOZ_PIPER_MODELO)
-        print("  ✓ Voz Piper carregada!")
+        _log("  ✓ Voz Piper carregada!")
 
     return _voz_piper
 
@@ -501,7 +534,7 @@ def _falar_piper(texto: str, velocidade: float = 1.0):
     try:
         voz = _obter_voz_piper()
     except FileNotFoundError:
-        print(f"  ✗ Modelo Piper não encontrado em '{VOZ_PIPER_MODELO}', usando edge-tts...")
+        _log(f"  ✗ Modelo Piper não encontrado em '{VOZ_PIPER_MODELO}', usando edge-tts...")
         _falar_edge(texto, velocidade)
         return
 
@@ -568,7 +601,7 @@ def _falar_voicebox(texto: str, velocidade: float = 1.0):
         )
         resposta.raise_for_status()
     except Exception as e:
-        print(f"  ✗ Voicebox indisponível ({e}), usando edge-tts...")
+        _log(f"  ✗ Voicebox indisponível ({e}), usando edge-tts...")
         _falar_edge(texto, velocidade)
 
 
@@ -594,7 +627,7 @@ def _falar_elevenlabs(texto: str, velocidade: float = 1.0):
         play(audio)
 
     except Exception as e:
-        print(f"  ✗ ElevenLabs falhou ({e}), usando edge-tts...")
+        _log(f"  ✗ ElevenLabs falhou ({e}), usando edge-tts...")
         _falar_edge(texto, velocidade)
 
 
@@ -602,17 +635,17 @@ def _falar_elevenlabs(texto: str, velocidade: float = 1.0):
 # python voz.py
 
 if __name__ == "__main__":
-    print("=" * 50)
-    print("  Teste de voz — Sofos")
-    print("=" * 50)
-    print()
+    _log("=" * 50)
+    _log("  Teste de voz — Sofos")
+    _log("=" * 50)
+    _log()
 
-    print("Testando TTS (saída de voz)...")
+    _log("Testando TTS (saída de voz)...")
     falar("Olá! Eu sou o Sofos. Estou funcionando perfeitamente.")
     import time
     time.sleep(4)  # aguarda a voz terminar
 
-    print()
-    print("Testando STT (entrada de voz, para sozinho no silêncio)...")
+    _log()
+    _log("Testando STT (entrada de voz, para sozinho no silêncio)...")
     texto = ouvir()
-    print(f"Você disse: {texto}")
+    _log(f"Você disse: {texto}")
