@@ -29,3 +29,4 @@ pyautogui               # controle do mouse e teclado (clique.py)
 
 # ── Widget (janela flutuante) ─────────────────────────────
 pywin32                 # impede duas janelas do widget ao mesmo tempo (widget.py)
+pywebview               # janela nativa (WebView2) que renderiza static/widget/ (widget.py)

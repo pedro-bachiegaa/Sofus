@@ -1,0 +1,416 @@
+@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;900&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap');
+
+:root {
+  --void: #050301;
+  --panel: #0b0704;
+  --line: #4a2f14;
+  --line-bright: #7a4d1e;
+  --copper: #6b431f;
+  --gold: #b8672a;
+  --amber: #e0691a;
+  --amber-hot: #cf4a0e;
+  --text: #f4e6cc;
+  --text-dim: #a9895f;
+  --text-faint: #6b5636;
+
+  --font-display: 'Orbitron', 'Segoe UI', sans-serif;
+  --font-ui: 'Rajdhani', 'Segoe UI', sans-serif;
+  --font-mono: 'Share Tech Mono', 'Consolas', monospace;
+
+  --amp: 0;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+
+/* A janela do pywebview É o widget — sem borda, sem chrome do SO, do
+   tamanho exato do painel (ver LARGURA_JANELA/ALTURA_JANELA em widget.py) */
+body {
+  margin: 0;
+  /* A janela não é mais transparente no SO (ver widget.py — transparent=True
+     travava o clique/teclado na janela toda). Sem isso, os cantos quadrados
+     que sobraram fora do border-radius do .widget apareceriam com o fundo
+     branco padrão do WebView2 em vez de escuro. */
+  background: var(--void);
+  color: var(--text);
+  font-family: var(--font-ui);
+  overflow: hidden;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ══════════════════════ O WIDGET ══════════════════════ */
+
+.widget {
+  width: 100vw;
+  height: 100vh;
+  /* Fundo frio (azul-ardósia escuro) de propósito — a esfera é laranja
+     quente; um fundo da MESMA família de cor (preto/marrom quente) faz
+     ela se misturar. Contraste quente/frio é o que separa a esfera do
+     resto, sem mexer numa cor sequer da esfera em si. */
+  background: rgba(7, 10, 15, 0.9);
+  border: 1px solid rgba(90, 108, 128, 0.22);
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.widget::before {
+  /* faint scan-grid texture inside the shell, ties to the HUD language —
+     tom frio/neutro, não alaranjado, pra não competir com a esfera */
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgba(140,160,180,0.025) 0px, rgba(140,160,180,0.025) 1px, transparent 1px, transparent 3px);
+  opacity: 0.5;
+}
+
+/* ── barra de título (arrasta a janela) ── */
+
+.titlebar {
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--line);
+  position: relative;
+  z-index: 3;
+  cursor: grab;
+}
+
+.tb-brand { display: flex; align-items: center; gap: 9px; }
+.tb-mark {
+  width: 15px; height: 15px;
+  border-radius: 50%;
+  border: 1.5px solid var(--amber);
+  position: relative;
+  animation: mark-spin 10s linear infinite;
+}
+.tb-mark::after {
+  content: ""; position: absolute; inset: 4px; border-radius: 50%;
+  background: var(--amber); box-shadow: 0 0 6px 1px var(--amber);
+}
+@keyframes mark-spin { to { transform: rotate(360deg); } }
+
+.tb-brand h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.26em;
+  color: var(--text);
+}
+
+.tb-right { display: flex; align-items: center; gap: 10px; }
+.tb-state {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  letter-spacing: 0.18em;
+  color: var(--amber);
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tb-state .dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--amber); box-shadow: 0 0 6px var(--amber);
+  animation: dot-breathe 3s ease-in-out infinite;
+}
+@keyframes dot-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+.tb-close {
+  width: 20px; height: 20px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  font-size: 0.85rem;
+  line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+}
+.tb-close:hover { color: var(--amber); background: rgba(255,171,61,0.1); }
+
+/* ── núcleo ── */
+
+.core-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 2;
+  gap: 2px;
+}
+
+.core-wrap {
+  position: relative;
+  width: 246px;
+  height: 246px;
+}
+
+canvas#core-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.core-glow {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 92px; height: 92px;
+  transform: translate(-50%, -50%) scale(1);
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffdcb0 0%, #e2701d 16%, var(--amber) 40%, rgba(224,105,26,0.4) 64%, transparent 78%);
+  filter: blur(2px);
+  mix-blend-mode: screen;
+  animation: glow-breathe 4.5s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes glow-breathe {
+  0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.92; }
+  50% { transform: translate(-50%, -50%) scale(1.07); opacity: 1; }
+}
+.core-stage[data-state="falando"] .core-glow {
+  animation: none;
+  transform: translate(-50%, -50%) scale(calc(1 + var(--amp) * 0.22));
+  opacity: calc(0.85 + var(--amp) * 0.15);
+}
+.core-stage[data-state="ouvindo"] .core-glow { animation-duration: 1.3s; }
+.core-stage[data-state="processando"] .core-glow { animation-duration: 1.8s; }
+.core-stage[data-state="executando"] .core-glow {
+  background: radial-gradient(circle, #ffd0a0 0%, #d95f18 16%, var(--amber-hot) 42%, rgba(207,74,14,0.45) 64%, transparent 78%);
+  animation-duration: 1s;
+}
+
+.core-point {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 6px; height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: #fff8ec;
+  box-shadow: 0 0 8px 2px #fff3da, 0 0 20px 6px var(--amber);
+  pointer-events: none;
+}
+
+.pulse-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid var(--amber);
+  opacity: 0;
+  pointer-events: none;
+}
+.core-stage[data-state="ouvindo"] .pulse-ring,
+.core-stage[data-state="executando"] .pulse-ring {
+  animation: pulse-out 2.1s ease-out infinite;
+}
+@keyframes pulse-out {
+  0% { opacity: 0.5; transform: scale(0.42); }
+  100% { opacity: 0; transform: scale(1.05); }
+}
+
+.core-state {
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.34em;
+  color: var(--amber);
+  text-transform: uppercase;
+  text-shadow: 0 0 10px rgba(255, 171, 61, 0.5);
+  min-height: 1.2em;
+  max-width: 90%;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── últimas mensagens (persistentes, não somem sozinhas — histórico
+      completo continua só no painel de Histórico) ── */
+
+.messages-panel {
+  flex: none;
+  max-height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 20px 12px;
+  position: relative;
+  z-index: 2;
+}
+.messages-panel::-webkit-scrollbar { width: 5px; }
+.messages-panel::-webkit-scrollbar-thumb { background: var(--line-bright); border-radius: 999px; }
+
+.bubble {
+  text-align: center;
+  animation: bubble-in 0.35s ease;
+  flex: none;
+}
+.bubble .who {
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  letter-spacing: 0.28em;
+  color: var(--text-faint);
+}
+.bubble.you .who { color: var(--copper); }
+.bubble.sofos .who { color: var(--amber); }
+.bubble p {
+  margin: 3px 0 0;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.35;
+}
+@keyframes bubble-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+/* ── dock ── */
+
+.dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 16px 16px;
+  position: relative;
+  z-index: 3;
+}
+
+.command-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(227, 168, 87, 0.35);
+  background: rgba(15, 10, 6, 0.7);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, opacity 0.2s ease;
+}
+.command-bar:focus-within {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.4), 0 0 20px rgba(255, 154, 45, 0.25);
+}
+.command-bar.busy { opacity: 0.55; pointer-events: none; }
+.command-bar input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 0.88rem;
+}
+.command-bar input::placeholder { color: var(--text-faint); }
+
+.icon-btn {
+  flex: none;
+  width: 30px; height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--line-bright);
+  background: rgba(255, 171, 61, 0.05);
+  color: var(--gold);
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease, transform 0.15s ease;
+}
+.icon-btn:hover { background: rgba(255, 171, 61, 0.15); border-color: var(--amber); color: var(--amber); }
+.icon-btn:active { transform: scale(0.94); }
+.icon-btn svg { width: 14px; height: 14px; }
+.icon-btn.mic.listening {
+  background: var(--amber); color: var(--void); border-color: var(--amber);
+  box-shadow: 0 0 14px rgba(255, 171, 61, 0.6);
+}
+
+.quick-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+}
+.quick-action {
+  background: none; border: none; cursor: pointer;
+  color: var(--text-faint);
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  display: flex; align-items: center; justify-content: center;
+  transition: color 0.2s ease, border-color 0.2s ease;
+}
+.quick-action svg { width: 13px; height: 13px; }
+.quick-action:hover { color: var(--amber); border-color: var(--line-bright); }
+
+/* ── painel de histórico (overlay) ── */
+
+.history-panel {
+  position: absolute;
+  inset: 40px 0 0 0;
+  z-index: 10;
+  background: rgba(6, 8, 12, 0.97);
+  display: flex;
+  flex-direction: column;
+}
+/* [hidden] e .history-panel têm a MESMA especificidade (0,1,0) — sem
+   isso aqui, "display: flex" acima vence na cascata e o hidden="" do
+   HTML não esconde nada (testado ao vivo: painel ficava sempre aberto
+   por cima de tudo, bloqueando clique em qualquer coisa do widget). */
+.history-panel[hidden] {
+  display: none;
+}
+
+.history-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.28em;
+  color: var(--text-faint);
+}
+.history-head button {
+  background: none; border: none; color: var(--text-faint);
+  font-size: 1.1rem; line-height: 1; cursor: pointer;
+}
+.history-head button:hover { color: var(--amber); }
+
+.history-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+.history-body::-webkit-scrollbar { width: 6px; }
+.history-body::-webkit-scrollbar-thumb { background: var(--line-bright); border-radius: 999px; }
+
+.history-entry { white-space: pre-wrap; word-break: break-word; }
+.history-entry.destaque { color: var(--amber); }
+.history-entry.erro { color: #ff5d5d; }
+.history-entry.sistema { color: var(--text-faint); font-size: 0.78rem; }
+.history-entry.aviso { color: #e0b84a; }
+.history-entry.sucesso { color: #4ad080; }
+.history-entry.codigo { color: #7bb8ff; font-family: var(--font-mono); font-size: 0.8rem; }
+.history-entry.normal { color: var(--text); }

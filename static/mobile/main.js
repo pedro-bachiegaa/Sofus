@@ -1,3 +1,10 @@
+// Núcleo holográfico compartilhado com o widget desktop (static/shared/
+// holo-core.js) — cada instância roda seu próprio requestAnimationFrame,
+// sem ligação com o estado do chat (mobile não tem voz/estados como o
+// widget, só o mesmo visual pra manter identidade entre as duas telas).
+createSofosCore(document.getElementById("mark-canvas"), 34);
+createSofosCore(document.getElementById("hero-canvas"), 150);
+
 const TOKEN_KEY = "sofos_mobile_token";
 
 const STATUS_LABELS = {
@@ -24,6 +31,13 @@ const chatLog = document.getElementById("chat-log");
 const chatStatus = document.getElementById("chat-status");
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
+
+const tabChatButton = document.getElementById("tab-chat");
+const tabFilesButton = document.getElementById("tab-files");
+const chatView = document.getElementById("chat-view");
+const filesView = document.getElementById("files-view");
+const filesBreadcrumb = document.getElementById("files-breadcrumb");
+const filesList = document.getElementById("files-list");
 
 function authHeaders(extra = {}) {
   const token = localStorage.getItem(TOKEN_KEY);
@@ -192,5 +206,114 @@ chatForm.addEventListener("submit", (event) => {
   if (!text) return;
   sendMessage(text);
 });
+
+// --- Arquivos -----------------------------------------------------------
+// Navegador simples da área sandboxed do files.py (pasta OneDrive do
+// Pedro + alias Downloads). Clicar numa pasta entra nela, clicar num
+// arquivo baixa (link normal do navegador — o cookie de sessão do login
+// já autentica o GET, não precisa reimplementar isso em JS).
+let currentFilesPath = "";
+
+function formatSize(bytes) {
+  if (bytes === null || bytes === undefined) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderBreadcrumb(path) {
+  filesBreadcrumb.innerHTML = "";
+  const raiz = document.createElement("button");
+  raiz.type = "button";
+  raiz.className = "crumb";
+  raiz.textContent = "Raiz";
+  raiz.addEventListener("click", () => loadFiles(""));
+  filesBreadcrumb.appendChild(raiz);
+
+  if (!path) return;
+  const partes = path.split("/").filter(Boolean);
+  let acumulado = "";
+  for (const parte of partes) {
+    acumulado = acumulado ? `${acumulado}/${parte}` : parte;
+    const separador = document.createTextNode(" / ");
+    filesBreadcrumb.appendChild(separador);
+    const alvo = acumulado;
+    const crumb = document.createElement("button");
+    crumb.type = "button";
+    crumb.className = "crumb";
+    crumb.textContent = parte;
+    crumb.addEventListener("click", () => loadFiles(alvo));
+    filesBreadcrumb.appendChild(crumb);
+  }
+}
+
+async function loadFiles(path) {
+  currentFilesPath = path;
+  renderBreadcrumb(path);
+  filesList.innerHTML = '<p class="hint">carregando...</p>';
+
+  try {
+    const response = await fetch(`/api/files/list?path=${encodeURIComponent(path)}`, {
+      headers: authHeaders(),
+    });
+    if (response.status === 401) {
+      localStorage.removeItem(TOKEN_KEY);
+      showLogin("Sessão expirada — entra com o PIN de novo.");
+      return;
+    }
+    if (!response.ok) {
+      filesList.innerHTML = '<p class="hint">Não consegui abrir essa pasta.</p>';
+      return;
+    }
+    const { entries } = await response.json();
+    filesList.innerHTML = "";
+    if (!entries.length) {
+      filesList.innerHTML = '<p class="hint">Pasta vazia.</p>';
+      return;
+    }
+    for (const entry of entries) {
+      const row = document.createElement(entry.is_dir ? "button" : "a");
+      row.className = `file-row ${entry.is_dir ? "file-row-dir" : "file-row-file"}`;
+      if (entry.is_dir) {
+        row.type = "button";
+        row.addEventListener("click", () => loadFiles(path ? `${path}/${entry.name}` : entry.name));
+      } else {
+        const filePath = path ? `${path}/${entry.name}` : entry.name;
+        row.href = `/api/files/download?path=${encodeURIComponent(filePath)}`;
+      }
+      const icon = document.createElement("span");
+      icon.className = "file-icon";
+      icon.textContent = entry.is_dir ? "\u{1F4C1}" : "\u{1F4C4}";
+      const name = document.createElement("span");
+      name.className = "file-name";
+      name.textContent = entry.name;
+      row.appendChild(icon);
+      row.appendChild(name);
+      if (!entry.is_dir) {
+        const size = document.createElement("span");
+        size.className = "file-size";
+        size.textContent = formatSize(entry.size);
+        row.appendChild(size);
+      }
+      filesList.appendChild(row);
+    }
+  } catch {
+    filesList.innerHTML = '<p class="hint">Deu erro ao listar os arquivos.</p>';
+  }
+}
+
+function showTab(tab) {
+  const isChat = tab === "chat";
+  chatView.hidden = !isChat;
+  filesView.hidden = isChat;
+  tabChatButton.classList.toggle("tab-active", isChat);
+  tabFilesButton.classList.toggle("tab-active", !isChat);
+  if (!isChat && filesList.innerHTML === "") {
+    loadFiles(currentFilesPath);
+  }
+}
+
+tabChatButton.addEventListener("click", () => showTab("chat"));
+tabFilesButton.addEventListener("click", () => showTab("files"));
 
 checkSession();

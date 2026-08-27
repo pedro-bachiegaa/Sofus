@@ -1,22 +1,26 @@
 :root {
   color-scheme: dark;
 
+  /* Fundo frio de propósito (mesma lógica do widget desktop) — a esfera
+     é laranja quente, um fundo azul-ardósia escuro é o que separa ela do
+     resto sem precisar mexer numa cor sequer da esfera em si. */
   --bg: #05070d;
   --bg-2: #0a0e18;
-  --panel: rgba(18, 24, 38, 0.6);
-  --panel-border: rgba(60, 220, 255, 0.22);
-  --line: rgba(120, 180, 220, 0.14);
+  --panel: rgba(16, 19, 28, 0.6);
+  --panel-border: rgba(224, 105, 26, 0.24);
+  --line: rgba(160, 130, 95, 0.16);
 
-  --cyan: #35f2ff;
-  --cyan-soft: rgba(53, 242, 255, 0.55);
-  --violet: #8b6bff;
-  --text: #e7f6fb;
-  --text-dim: #8fa3b8;
+  --amber: #e0691a;
+  --amber-soft: rgba(224, 105, 26, 0.55);
+  --gold: #b8672a;
+  --text: #f4e6cc;
+  --text-dim: #a9895f;
   --danger: #ff5d7a;
   --online: #37ffa8;
 
   --font-display: "Orbitron", "Segoe UI", sans-serif;
   --font-body: "Rajdhani", "Segoe UI", sans-serif;
+  --font-mono: "Share Tech Mono", "Consolas", monospace;
 }
 
 * {
@@ -60,9 +64,9 @@ body {
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(600px 320px at 15% -10%, rgba(53, 242, 255, 0.16), transparent 60%),
-    radial-gradient(500px 300px at 100% 10%, rgba(139, 107, 255, 0.14), transparent 60%),
-    radial-gradient(700px 500px at 50% 120%, rgba(53, 242, 255, 0.08), transparent 60%);
+    radial-gradient(600px 320px at 15% -10%, rgba(224, 105, 26, 0.14), transparent 60%),
+    radial-gradient(500px 300px at 100% 10%, rgba(184, 103, 42, 0.12), transparent 60%),
+    radial-gradient(700px 500px at 50% 120%, rgba(224, 105, 26, 0.07), transparent 60%);
 }
 
 /* ── Cabeçalho ─────────────────────────────────────────────── */
@@ -77,35 +81,63 @@ header {
   border-bottom: 1px solid var(--line);
 }
 
-.core {
+.core-mark {
   position: relative;
   width: 34px;
   height: 34px;
   flex: none;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #d8feff, var(--cyan) 45%, var(--violet) 100%);
-  box-shadow: 0 0 16px var(--cyan-soft), 0 0 40px rgba(139, 107, 255, 0.35);
-  animation: pulse-core 3.2s ease-in-out infinite;
+}
+.core-mark canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
-.core-ring {
-  position: absolute;
-  inset: -7px;
-  border-radius: 50%;
-  border: 1px solid var(--cyan-soft);
-  animation: spin-ring 6s linear infinite;
-}
+/* ── esfera de destaque da tela de login (mesmo motor do widget
+      desktop, ver static/shared/holo-core.js) ── */
 
-.core-ring::before {
-  content: "";
+.core-hero {
+  position: relative;
+  width: 150px;
+  height: 150px;
+  margin: 0.2rem auto 1.1rem;
+}
+.core-hero canvas {
   position: absolute;
-  top: -2px;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.core-hero-glow {
+  position: absolute;
   left: 50%;
+  top: 50%;
+  width: 56px;
+  height: 56px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffdcb0 0%, #e2701d 16%, var(--amber) 40%, rgba(224, 105, 26, 0.4) 64%, transparent 78%);
+  filter: blur(2px);
+  mix-blend-mode: screen;
+  animation: glow-breathe 4.5s ease-in-out infinite;
+  pointer-events: none;
+}
+.core-hero-point {
+  position: absolute;
+  left: 50%;
+  top: 50%;
   width: 4px;
   height: 4px;
+  margin: -2px 0 0 -2px;
   border-radius: 50%;
-  background: var(--cyan);
-  box-shadow: 0 0 6px var(--cyan);
+  background: #fff8ec;
+  box-shadow: 0 0 8px 2px #fff3da, 0 0 18px 5px var(--amber);
+  pointer-events: none;
+}
+@keyframes glow-breathe {
+  0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.92; }
+  50% { transform: translate(-50%, -50%) scale(1.08); opacity: 1; }
 }
 
 .brand {
@@ -121,7 +153,7 @@ header h1 {
   font-weight: 700;
   letter-spacing: 0.22em;
   color: var(--text);
-  text-shadow: 0 0 14px var(--cyan-soft);
+  text-shadow: 0 0 14px var(--amber-soft);
 }
 
 .tag {
@@ -200,8 +232,8 @@ main {
   padding: 0.85rem 0.95rem;
   border-radius: 0.65rem;
   border: 1px solid var(--panel-border);
-  background: rgba(5, 10, 20, 0.6);
-  color: var(--cyan);
+  background: rgba(8, 6, 4, 0.6);
+  color: var(--amber);
   font-family: var(--font-display);
   font-size: 1.25rem;
   letter-spacing: 0.5em;
@@ -214,8 +246,8 @@ main {
 
 #pin-input:focus {
   outline: none;
-  border-color: var(--cyan);
-  box-shadow: 0 0 0 3px rgba(53, 242, 255, 0.18), 0 0 18px rgba(53, 242, 255, 0.25);
+  border-color: var(--amber);
+  box-shadow: 0 0 0 3px rgba(224, 105, 26, 0.18), 0 0 18px rgba(224, 105, 26, 0.25);
 }
 
 /* ── Botões ────────────────────────────────────────────────── */
@@ -224,20 +256,20 @@ button {
   padding: 0.8rem 1.1rem;
   border: none;
   border-radius: 0.65rem;
-  background: linear-gradient(135deg, var(--cyan), var(--violet));
-  color: #04121a;
+  background: linear-gradient(135deg, var(--amber), var(--gold));
+  color: #1a0e04;
   font-family: var(--font-body);
   font-weight: 700;
   font-size: 1rem;
   letter-spacing: 0.03em;
   cursor: pointer;
-  box-shadow: 0 6px 20px rgba(53, 242, 255, 0.25);
+  box-shadow: 0 6px 20px rgba(224, 105, 26, 0.25);
   transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
 }
 
 button:hover {
   transform: translateY(-1px);
-  box-shadow: 0 8px 26px rgba(53, 242, 255, 0.35);
+  box-shadow: 0 8px 26px rgba(224, 105, 26, 0.35);
 }
 
 button:active {
@@ -279,6 +311,115 @@ button:disabled {
   font-size: 0.85rem;
 }
 
+/* ── Abas ──────────────────────────────────────────────────── */
+
+.tabs {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.tab-button {
+  flex: 1;
+  padding: 0.55rem 0.8rem;
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--line);
+  box-shadow: none;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.tab-button:hover {
+  transform: none;
+  box-shadow: none;
+  color: var(--text);
+}
+
+.tab-active {
+  color: #1a0e04;
+  background: linear-gradient(135deg, var(--amber), var(--gold));
+  border-color: transparent;
+}
+
+/* ── Arquivos ──────────────────────────────────────────────── */
+
+#files-breadcrumb {
+  margin: 0 0 0.7rem;
+  word-break: break-word;
+}
+
+.crumb {
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: var(--amber);
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crumb:hover {
+  transform: none;
+  box-shadow: none;
+  text-decoration: underline;
+}
+
+#files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 58vh;
+  overflow-y: auto;
+  margin-bottom: 0.85rem;
+  padding-right: 0.2rem;
+}
+
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.65rem 0.8rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  color: var(--text);
+  text-decoration: none;
+  font-family: var(--font-body);
+  font-weight: 500;
+  font-size: 0.95rem;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.file-row:hover {
+  transform: none;
+  box-shadow: none;
+  border-color: var(--panel-border);
+}
+
+.file-icon {
+  flex: none;
+  font-size: 1.1rem;
+}
+
+.file-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-size {
+  flex: none;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+}
+
 /* ── Chat ──────────────────────────────────────────────────── */
 
 #chat-log {
@@ -312,8 +453,8 @@ button:disabled {
 
 .msg-user {
   align-self: flex-end;
-  background: linear-gradient(135deg, rgba(53, 242, 255, 0.9), rgba(139, 107, 255, 0.9));
-  color: #04121a;
+  background: linear-gradient(135deg, rgba(224, 105, 26, 0.9), rgba(184, 103, 42, 0.9));
+  color: #1a0e04;
   font-weight: 500;
   border-bottom-right-radius: 0.2rem;
 }
@@ -322,7 +463,7 @@ button:disabled {
   align-self: flex-start;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--line);
-  border-left: 2px solid var(--cyan);
+  border-left: 2px solid var(--amber);
   border-bottom-left-radius: 0.2rem;
 }
 
@@ -340,8 +481,8 @@ button:disabled {
   height: 6px;
   margin-right: 0.4rem;
   border-radius: 50%;
-  background: var(--cyan);
-  box-shadow: 0 0 6px var(--cyan);
+  background: var(--amber);
+  box-shadow: 0 0 6px var(--amber);
   animation: pulse-dot 1s ease-in-out infinite;
 }
 
@@ -363,8 +504,8 @@ button:disabled {
 
 #chat-input:focus {
   outline: none;
-  border-color: var(--cyan);
-  box-shadow: 0 0 0 3px rgba(53, 242, 255, 0.18);
+  border-color: var(--amber);
+  box-shadow: 0 0 0 3px rgba(224, 105, 26, 0.18);
 }
 
 .send-button {
@@ -380,24 +521,6 @@ button:disabled {
 
 /* ── Animações ─────────────────────────────────────────────── */
 
-@keyframes pulse-core {
-  0%, 100% {
-    box-shadow: 0 0 16px var(--cyan-soft), 0 0 40px rgba(139, 107, 255, 0.35);
-  }
-  50% {
-    box-shadow: 0 0 24px var(--cyan-soft), 0 0 55px rgba(139, 107, 255, 0.5);
-  }
-}
-
-@keyframes spin-ring {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes pulse-dot {
   0%, 100% {
     opacity: 1;
@@ -408,8 +531,7 @@ button:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .core,
-  .core-ring,
+  .core-hero-glow,
   .dot-online,
   #chat-status:not(:empty)::before {
     animation: none;

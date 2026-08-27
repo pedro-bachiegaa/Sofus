@@ -16,3 +16,9 @@ cookies*.txt
 # Modelos de voz do Piper (~60MB cada) — binário grande demais pra
 # versionar, baixa de novo via setup/README se precisar em outra máquina.
 voices/
+
+# Espelho local do motor da esfera (static/shared/holo-core.js) — o
+# pywebview não deixa a página do widget carregar scripts fora da própria
+# pasta, então widget.py copia pra cá sozinho a cada início. Fonte de
+# verdade é sempre static/shared/holo-core.js.
+static/widget/holo-core.js

@@ -2,28 +2,37 @@
 #  WIDGET.PY — Janela Flutuante do Sofos (versão completa)
 #
 #  Funcionalidades:
-#  - 📨 Enviar   → manda texto para o Sofos responder
-#  - 🔍 Ver Tela → captura a tela e descreve em português
-#  - 🎤 Voz      → você fala, o Sofos ouve e responde em voz
-#  - 👆 Clicar   → você diz o que clicar, ele clica
-#  - 🔧 Código   → Sofos modifica o próprio código
-#  - 🗑 Limpar   → apaga o histórico
+#  - Enviar (texto) → manda texto para o Sofos responder
+#  - Ver Tela → captura a tela e descreve em português
+#  - Voz      → você fala, o Sofos ouve e responde em voz
+#  - Clicar   → você diz o que clicar, ele clica
+#  - Código   → Sofos modifica o próprio código
+#  - Limpar   → apaga o histórico
 #
 #  O orquestrador analisa o que você escreveu/falou e decide
 #  automaticamente qual módulo usar.
+#
+#  INTERFACE: renderizada em static/widget/ (HTML/CSS/canvas — núcleo
+#  holográfico) dentro de uma janela pywebview (WebView2 nativo do
+#  Windows), não mais Tkinter. Python continua dono de toda a lógica —
+#  a página só desenha e manda/recebe eventos pela ponte js_api (ver
+#  classe JanelaFlutuante: métodos sem "_" na frente são o que o
+#  JavaScript chama via pywebview.api.<nome>; _js()/_js_call() são o
+#  caminho contrário, Python -> página).
 # ============================================================
 
+import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import threading
 import time
-import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, scrolledtext
 
 import ollama
+import webview
 import win32api
 import win32event
 import winerror
@@ -34,10 +43,12 @@ import clique
 import agente
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from banco import eh_pergunta_sobre_dados, resolver_pergunta_dados
+from correio import ENVIAR_ARQUIVO_EMAIL_TOOL, enviar_arquivo_email
 from db import get_all_messages, init_db
 from downloads import eh_pedido_de_download, resolver_download
 from galeria import eh_pedido_de_galeria, resolver_galeria
 from historico import eh_pergunta_sobre_downloads, resolver_pergunta_downloads
+from jogos import ABRIR_JOGO_EPIC_TOOL, ABRIR_JOGO_STEAM_TOOL, abrir_jogo_epic, abrir_jogo_steam
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -347,6 +358,7 @@ IDENTITY_PROMPT_WIDGET = (
 TASK_TOOLS = [
     LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL,
     OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL, BUSCAR_ARQUIVO_TOOL,
+    ENVIAR_ARQUIVO_EMAIL_TOOL, ABRIR_JOGO_STEAM_TOOL, ABRIR_JOGO_EPIC_TOOL,
 ]
 TASK_TOOLS_BY_NAME = {
     "list_files": list_files,
@@ -356,21 +368,31 @@ TASK_TOOLS_BY_NAME = {
     "open_url": open_url,
     "open_sala_futuro": open_sala_futuro,
     "buscar_arquivo": buscar_arquivo,
+    "enviar_arquivo_email": enviar_arquivo_email,
+    "abrir_jogo_steam": abrir_jogo_steam,
+    "abrir_jogo_epic": abrir_jogo_epic,
 }
 MAX_TASK_ITERATIONS = 3
 
 TAREFA_SYSTEM = """Você é Sofos. Pedro pediu algo envolvendo arquivos, pastas,
-scripts, um site ou o Sala do Futuro — você tem ferramentas REAIS para isso:
-list_files, read_file, open_path, run_script, open_url, open_sala_futuro,
-buscar_arquivo. Se o usuário pedir pra achar/localizar/procurar um arquivo
-sem dizer a pasta exata, use buscar_arquivo (não list_files — list_files só
-lista uma pasta específica, não procura em tudo). Chame a ferramenta certa
-agora, com os argumentos corretos. "Expansão", "Expansão Noturno" e "Sala do
-Futuro" sempre significam open_sala_futuro — não existe um script separado
-com esse nome, não tente list_files ou run_script para isso. Nunca invente
-nomes de arquivo ou conteúdo — se não souber o caminho exato, use
-list_files ou buscar_arquivo primeiro para descobrir o que existe de
-verdade."""
+scripts, um site, e-mail, um jogo (Steam/Epic) ou o Sala do Futuro — você
+tem ferramentas REAIS para isso: list_files, read_file, open_path,
+run_script, open_url, open_sala_futuro, buscar_arquivo, enviar_arquivo_email,
+abrir_jogo_steam, abrir_jogo_epic. Se o usuário pedir pra achar/localizar/
+procurar um arquivo sem dizer a pasta exata, use buscar_arquivo (não
+list_files — list_files só lista uma pasta específica, não procura em
+tudo). Se pedir pra mandar/enviar um arquivo por e-mail, use
+enviar_arquivo_email — se não souber o caminho exato, chame buscar_arquivo
+primeiro pra achar, e só depois enviar_arquivo_email com o caminho
+encontrado. Se pedir pra baixar/instalar/abrir um jogo "na Steam" ou "na
+Epic", use abrir_jogo_steam ou abrir_jogo_epic com o nome do jogo — essas
+ferramentas só abrem a página certa, nunca compram nada sozinhas. Chame a
+ferramenta certa agora, com os argumentos corretos. "Expansão", "Expansão
+Noturno" e "Sala do Futuro" sempre significam open_sala_futuro — não existe
+um script separado com esse nome, não tente list_files ou run_script para
+isso. Nunca invente nomes de arquivo ou conteúdo — se não souber o caminho
+exato, use list_files ou buscar_arquivo primeiro para descobrir o que
+existe de verdade."""
 
 
 def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[str]:
@@ -403,7 +425,7 @@ def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[st
         mensagens.append(
             {"role": "assistant", "content": resposta.message.content or "", "tool_calls": chamadas}
         )
-        viu_list_files = False
+        viu_descoberta = False
         for chamada in chamadas:
             nome = chamada.function.name
             args = chamada.function.arguments
@@ -412,41 +434,99 @@ def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[st
             resultado = handler(**args) if handler else f"Ferramenta desconhecida: {nome}"
             resultados.append(f"{nome}({args}):\n{resultado}")
             mensagens.append({"role": "tool", "tool_name": nome, "content": resultado})
-            viu_list_files = viu_list_files or nome == "list_files"
-        # Só um list_files (descoberta) justifica outra rodada — as demais
-        # ferramentas já são a resposta final, sem chamada de acompanhamento.
-        if not viu_list_files:
+            # list_files/buscar_arquivo são passos de DESCOBERTA — o
+            # resultado deles costuma levar a uma chamada de acompanhamento
+            # (ex: achar o arquivo com buscar_arquivo e então mandar ele por
+            # e-mail). As demais ferramentas já são a resposta final.
+            viu_descoberta = viu_descoberta or nome in ("list_files", "buscar_arquivo")
+        if not viu_descoberta:
             break
     return resultados
 
 
-# ── Cores e fontes ─────────────────────────────────────────
+# ── Janela ────────────────────────────────────────────────
+# Cores/fontes moraram em static/widget/style.css agora — a página é quem
+# desenha. Só o tamanho da janela nativa continua aqui (tem que bater com
+# o layout calibrado em style.css/main.js, em especial o núcleo de 246px).
 
-COR_FUNDO       = "#0d1117"
-COR_TEXTO       = "#e6edf3"
-COR_BOTAO       = "#21262d"
-COR_BOTAO_HOVER = "#30363d"
-COR_DESTAQUE    = "#58a6ff"
-COR_ENTRADA     = "#161b22"
-COR_ERRO        = "#f85149"
-COR_AVISO       = "#d29922"
-COR_SUCESSO     = "#3fb950"
+HTML_WIDGET = str(SOFOS_DIR / "static" / "widget" / "index.html")
+LARGURA_JANELA = 420
+ALTURA_JANELA  = 700
+MARGEM_TELA    = 30
 
-FONTE_NORMAL  = ("Consolas", 10)
-FONTE_TITULO  = ("Consolas", 11, "bold")
-FONTE_PEQUENA = ("Consolas", 8)
+# O pywebview sobe um servidor HTTP embutido cuja raiz é a PASTA do
+# index.html carregado (aqui, static/widget/), e bloqueia qualquer "../"
+# pra fora dela (proteção padrão contra directory traversal do bottle) —
+# testado na prática: com o motor da esfera só em static/shared/holo-core.js
+# (compartilhado com o mobile, que carrega via HTTP normal do FastAPI e não
+# tem essa restrição), o widget carregava a página mas o script dava 404 e
+# quebrava tudo, sobrando só o brilho estático em CSS por trás do canvas
+# vazio. Por isso sincroniza uma cópia local aqui — a fonte de verdade
+# continua sendo só o arquivo compartilhado, isso aqui só espelha.
+try:
+    shutil.copyfile(
+        SOFOS_DIR / "static" / "shared" / "holo-core.js",
+        SOFOS_DIR / "static" / "widget" / "holo-core.js",
+    )
+except OSError:
+    pass
 
-TRANSPARENCIA  = 0.92
-LARGURA_JANELA = 440
-ALTURA_JANELA  = 560
+# "Você: X" / "Você (voz): X" / "Você (mobile): X" / "Sofos: X" / "Sofos
+# (mobile): X" -> vira bolha transitória perto do núcleo (ver
+# JanelaFlutuante._bolha_de). Linhas sem esse prefixo (sub-status tipo
+# "  → Executando list_files...") só vão pro histórico.
+_PREFIXO_VOCE = re.compile(r"^Você(?:\s*\([^)]*\))?:\s*", re.IGNORECASE)
+_PREFIXO_SOFOS = re.compile(r"^Sofos(?:\s*\([^)]*\))?:\s*", re.IGNORECASE)
 
 
 # ── Janela flutuante ──────────────────────────────────────
 
-class JanelaFlutuante:
+class _PonteJS:
+    """Objeto pequeno passado como js_api pro pywebview — NÃO é a mesma
+    instância de JanelaFlutuante (que guarda self.window). O pywebview
+    monta a ponte pywebview.api.* andando por reflexão em TODO atributo
+    público não-callable do objeto passado (ver webview/util.py
+    get_functions); testado na prática que passar a JanelaFlutuante
+    direto (com self.window nela) fazia essa reflexão cair dentro de
+    window.native (o controle .NET puro) e travar de verdade num loop
+    Owner->Controls->Owner->... da AccessibilityObject do WinForms —
+    RecursionError real, não só log poluído. Como o único atributo
+    daqui é _janela (começa com "_", get_functions pula), a reflexão
+    nunca alcança a janela nativa."""
 
-    def __init__(self, raiz: tk.Tk):
-        self.raiz = raiz
+    def __init__(self, janela: "JanelaFlutuante"):
+        self._janela = janela
+
+    def pronto(self):
+        return self._janela.pronto()
+
+    def enviar_texto(self, texto: str):
+        return self._janela.enviar_texto(texto)
+
+    def iniciar_voz(self):
+        return self._janela.iniciar_voz()
+
+    def ver_tela(self):
+        return self._janela.ver_tela()
+
+    def limpar(self):
+        return self._janela.limpar()
+
+    def fechar(self):
+        return self._janela.fechar()
+
+
+class JanelaFlutuante:
+    """Dona de toda a lógica do Sofos. Ver _PonteJS logo acima — é ela,
+    não esta classe, que vira js_api do pywebview. Os métodos SEM "_" na
+    frente aqui (enviar_texto, iniciar_voz, ver_tela, limpar, fechar,
+    pronto) são a superfície espelhada pela ponte, chamada pelo
+    JavaScript de static/widget/main.js via pywebview.api.<nome>; o
+    resto é implementação interna, igual sempre foi."""
+
+    def __init__(self):
+        self.window = None
+        self._pagina_pronta = False
         self._codigo_pendente = None   # código gerado aguardando confirmação
         self._arquivo_pendente = None  # arquivo que será modificado
         self._commit_pendente = None   # caminho relativo (aprendizados/x.md) aguardando confirmação de commit
@@ -457,168 +537,103 @@ class JanelaFlutuante:
         # — "por quem foi fundada" depois de "que ano foi fundada" não
         # fazia sentido nenhum pro modelo sem o turno de antes no contexto.
         self._historico_conversa: list[dict] = []
-        self._x_inicio = 0
-        self._y_inicio = 0
         init_knowledge_db()  # widget.py roda sozinho, sem passar pelo app.py
-        self._configurar_janela()
-        self._montar_interface()
+
+        import voz
+        voz.definir_callback_estado_fala(self._callback_estado_fala)
+
+        largura_tela = win32api.GetSystemMetrics(0)  # SM_CXSCREEN
+        pos_x = largura_tela - LARGURA_JANELA - MARGEM_TELA
+        self.window = webview.create_window(
+            "Sofos",
+            url=HTML_WIDGET,
+            width=LARGURA_JANELA,
+            height=ALTURA_JANELA,
+            x=pos_x,
+            y=MARGEM_TELA,
+            frameless=True,
+            easy_drag=False,  # a barra de título já arrasta via CSS (-webkit-app-region: drag)
+            on_top=True,
+            # transparent=True tirado de propósito: testado ao vivo, deixava
+            # a janela INTEIRA "clique-através" (nem texto dava pra digitar,
+            # teclado travava o app) — no Windows isso normalmente sai como
+            # WS_EX_TRANSPARENT, que faz o SO ignorar o mouse na janela de
+            # verdade, não só nos cantos. Cantos ficam quadrados por
+            # enquanto — funcionar é mais importante que arredondar.
+            js_api=_PonteJS(self),
+        )
         threading.Thread(target=self._observar_chat_mobile, daemon=True).start()
 
-    # ── Configuração da janela ─────────────────────────────
+    def rodar(self):
+        # debug=False de propósito: com debug ligado (ou no padrão de
+        # algumas versões do pywebview), o inspetor nativo fica sondando
+        # propriedades do WebView2 (window.native.browser.webview.*) de
+        # uma thread que não é a de UI — só gera ruído de exceção no
+        # console (não afeta a janela em si), silenciado explicitamente.
+        webview.start(debug=False)
 
-    def _configurar_janela(self):
-        self.raiz.overrideredirect(True)           # sem borda
-        self.raiz.attributes("-topmost", True)     # sempre por cima
-        self.raiz.attributes("-alpha", TRANSPARENCIA)
-        self.raiz.configure(bg=COR_FUNDO)
-        largura_tela = self.raiz.winfo_screenwidth()
-        pos_x = largura_tela - LARGURA_JANELA - 30
-        self.raiz.geometry(f"{LARGURA_JANELA}x{ALTURA_JANELA}+{pos_x}+30")
+    # ── Fala: acende/apaga o estado "falando" do núcleo ────
+    # Registrado em voz.py (definir_callback_estado_fala) — chamado da
+    # thread de fala (_worker_fala), não da principal; _js já é seguro
+    # de chamar de qualquer thread (pywebview cuida disso por dentro).
 
-    # ── Interface gráfica ──────────────────────────────────
+    def _callback_estado_fala(self, falando: bool):
+        if falando:
+            self._js("sofosStartAmp(); sofosSetState('falando');")
+        else:
+            self._js("sofosStopAmp(); sofosSetState('idle');")
 
-    def _montar_interface(self):
-        # Barra de título (também usada para arrastar)
-        self.barra = tk.Frame(self.raiz, bg=COR_DESTAQUE, height=32, cursor="fleur")
-        self.barra.pack(fill="x")
-        self.barra.pack_propagate(False)
+    # ── Ponte Python -> página ──────────────────────────────
 
-        tk.Label(
-            self.barra, text="  🤖  SOFOS",
-            bg=COR_DESTAQUE, fg=COR_FUNDO, font=FONTE_TITULO,
-        ).pack(side="left", pady=5)
+    def _js(self, expressao: str):
+        """Roda uma expressão JS na página. Silencioso se a janela ainda
+        não carregou (ex: chamada muito cedo) — não é motivo pra travar
+        uma thread de trabalho por causa de um efeito visual perdido."""
+        if not self.window:
+            return
+        try:
+            self.window.evaluate_js(expressao)
+        except Exception:
+            pass
 
-        # Botão de fechar
-        btn_x = tk.Label(
-            self.barra, text="  ×  ",
-            bg=COR_DESTAQUE, fg=COR_FUNDO,
-            font=("Consolas", 14, "bold"), cursor="hand2",
-        )
-        btn_x.pack(side="right")
-        btn_x.bind("<Button-1>", lambda e: self.raiz.destroy())
+    def _js_call(self, funcao: str, *args):
+        argumentos = ", ".join(json.dumps(a, ensure_ascii=False) for a in args)
+        self._js(f"{funcao}({argumentos})")
 
-        # Ativa arrastar ao clicar na barra
-        self.barra.bind("<ButtonPress-1>", self._iniciar_arraste)
-        self.barra.bind("<B1-Motion>",     self._mover_janela)
+    # ── Superfície chamada pelo JavaScript (pywebview.api.*) ───
 
-        # Área de saída (respostas)
-        frame_saida = tk.Frame(self.raiz, bg=COR_FUNDO, padx=8, pady=8)
-        frame_saida.pack(fill="both", expand=True)
+    def pronto(self):
+        """main.js chama isso assim que a página carrega — evita a
+        janela de corrida de tentar falar com a página antes dela existir."""
+        self._pagina_pronta = True
+        # Sem mais boas-vindas na tela (era "Sofos iniciado. Olá!" etc,
+        # ficava parecendo terminal de chat) — só no console, pra quem
+        # tá de olho no terminal onde o Sofos foi iniciado.
+        self._print_console("Sofos iniciado.")
+        self._print_console(f"Modelo: {MODELO_TEXTO}")
+        self._print_console(f"Voz: {'ativada' if VOZ_ATIVADA else 'desativada'}")
 
-        self.saida = scrolledtext.ScrolledText(
-            frame_saida,
-            bg=COR_ENTRADA, fg=COR_TEXTO, font=FONTE_NORMAL,
-            wrap=tk.WORD, state="disabled", relief="flat", bd=0,
-            padx=8, pady=8, insertbackground=COR_DESTAQUE,
-        )
-        self.saida.pack(fill="both", expand=True)
+    def enviar_texto(self, texto: str):
+        texto = (texto or "").strip()
+        if not texto:
+            return
+        self._processar_texto(texto)
 
-        # Estilos de texto
-        self.saida.tag_config("destaque", foreground=COR_DESTAQUE)
-        self.saida.tag_config("erro",     foreground=COR_ERRO)
-        self.saida.tag_config("sistema",  foreground="#8b949e")
-        self.saida.tag_config("aviso",    foreground=COR_AVISO)
-        self.saida.tag_config("sucesso",  foreground=COR_SUCESSO)
-        self.saida.tag_config("codigo",   foreground="#79c0ff", font=("Consolas", 9))
+    def iniciar_voz(self):
+        threading.Thread(target=self._fluxo_voz, daemon=True).start()
 
-        # Separador
-        tk.Frame(self.raiz, bg=COR_BOTAO, height=1).pack(fill="x")
+    def ver_tela(self):
+        self._mostrar("destaque", "Você: [capturando tela...]\n")
+        threading.Thread(target=self._chamar_ollama_visao, daemon=True).start()
 
-        # Campo de entrada
-        frame_entrada = tk.Frame(self.raiz, bg=COR_FUNDO, padx=8, pady=6)
-        frame_entrada.pack(fill="x")
+    def limpar(self):
+        self._historico_conversa = []
+        self._js("sofosClear()")
+        self._js_call("sofosSetState", "idle", "Histórico limpo.")
 
-        self.entrada = tk.Entry(
-            frame_entrada,
-            bg=COR_ENTRADA, fg=COR_TEXTO, font=FONTE_NORMAL,
-            relief="flat", bd=4, insertbackground=COR_DESTAQUE,
-        )
-        self.entrada.pack(fill="x", ipady=4)
-        self.entrada.bind("<Return>", lambda e: self._processar_entrada())
-        self._set_placeholder("Digite ou fale um comando...")
-
-        # Fila de botões — linha 1
-        frame_b1 = tk.Frame(self.raiz, bg=COR_FUNDO, padx=8, pady=3)
-        frame_b1.pack(fill="x")
-
-        self.btn_enviar = self._criar_botao(frame_b1, "📨 Enviar",   self._processar_entrada)
-        self.btn_tela   = self._criar_botao(frame_b1, "🔍 Ver Tela", self._ver_tela)
-        self.btn_voz    = self._criar_botao(frame_b1, "🎤 Voz",      self._ouvir_e_processar)
-
-        self.btn_enviar.pack(side="left", padx=(0, 4))
-        self.btn_tela.pack(side="left",   padx=(0, 4))
-        self.btn_voz.pack(side="left",    padx=(0, 4))
-
-        # Fila de botões — linha 2
-        frame_b2 = tk.Frame(self.raiz, bg=COR_FUNDO, padx=8, pady=3)
-        frame_b2.pack(fill="x")
-
-        self.btn_limpar = self._criar_botao(frame_b2, "🗑 Limpar", self._limpar)
-        self.btn_limpar.pack(side="right")
-
-        self._todos_botoes = [self.btn_enviar, self.btn_tela, self.btn_voz, self.btn_limpar]
-
-        # Barra de status
-        self.status = tk.Label(
-            self.raiz, text="Pronto.",
-            bg=COR_FUNDO, fg="#8b949e", font=FONTE_PEQUENA, anchor="w", padx=10,
-        )
-        self.status.pack(fill="x", pady=(0, 4))
-
-        # Boas-vindas
-        self._mostrar("sistema", "Sofos iniciado. Olá! 👋\n")
-        self._mostrar("sistema", f"Modelo: {MODELO_TEXTO}\n")
-        self._mostrar("sistema", f"Voz: {'ativada 🔊' if VOZ_ATIVADA else 'desativada 🔇'}\n")
-        self._mostrar("sistema", "─" * 45 + "\n\n")
-        self._mostrar("sistema", "Comandos disponíveis:\n")
-        self._mostrar("sistema", "  • Perguntas → resposta em texto e voz\n")
-        self._mostrar("sistema", "  • 'clica em X' → clica na tela\n")
-        self._mostrar("sistema", "  • 'adiciona X no widget' → modifica o código\n")
-        self._mostrar("sistema", "─" * 45 + "\n\n")
-
-    # ── Arrastar janela ────────────────────────────────────
-
-    def _iniciar_arraste(self, evento):
-        self._x_inicio = evento.x
-        self._y_inicio = evento.y
-
-    def _mover_janela(self, evento):
-        x = self.raiz.winfo_pointerx() - self._x_inicio
-        y = self.raiz.winfo_pointery() - self._y_inicio
-        self.raiz.geometry(f"+{x}+{y}")
-
-    # ── Criação de botões ──────────────────────────────────
-
-    def _criar_botao(self, pai, texto, comando):
-        btn = tk.Button(
-            pai, text=texto, command=comando,
-            bg=COR_BOTAO, fg=COR_TEXTO, font=FONTE_PEQUENA,
-            relief="flat", bd=0, padx=10, pady=5,
-            cursor="hand2", activebackground=COR_BOTAO_HOVER,
-            activeforeground=COR_TEXTO,
-        )
-        btn.bind("<Enter>", lambda e: btn.configure(bg=COR_BOTAO_HOVER))
-        btn.bind("<Leave>", lambda e: btn.configure(bg=COR_BOTAO))
-        return btn
-
-    # ── Placeholder ────────────────────────────────────────
-
-    def _set_placeholder(self, texto):
-        self.entrada.insert(0, texto)
-        self.entrada.configure(fg="#8b949e")
-
-        def _ao_focar(evento):
-            if self.entrada.get() == texto:
-                self.entrada.delete(0, "end")
-                self.entrada.configure(fg=COR_TEXTO)
-
-        def _ao_desfocar(evento):
-            if not self.entrada.get():
-                self.entrada.insert(0, texto)
-                self.entrada.configure(fg="#8b949e")
-
-        self.entrada.bind("<FocusIn>",  _ao_focar)
-        self.entrada.bind("<FocusOut>", _ao_desfocar)
+    def fechar(self):
+        if self.window:
+            self.window.destroy()
 
     # ── Orquestrador principal ─────────────────────────────
 
@@ -856,30 +871,6 @@ class JanelaFlutuante:
             args=(texto,),
             daemon=True,
         ).start()
-
-    def _processar_entrada(self):
-        """Chamado quando o usuário clica em Enviar ou pressiona Enter."""
-        texto = self.entrada.get().strip()
-        self.entrada.delete(0, "end")
-        self._processar_texto(texto)
-
-    # ── Ações dos botões ───────────────────────────────────
-
-    def _ver_tela(self):
-        """Captura a tela e descreve em português."""
-        self._mostrar("destaque", "Você: [capturando tela...]\n")
-        threading.Thread(target=self._chamar_ollama_visao, daemon=True).start()
-
-    def _ouvir_e_processar(self):
-        """Grava o microfone, transcreve e processa o comando."""
-        threading.Thread(target=self._fluxo_voz, daemon=True).start()
-
-    def _limpar(self):
-        self.saida.configure(state="normal")
-        self.saida.delete("1.0", "end")
-        self.saida.configure(state="disabled")
-        self._historico_conversa = []
-        self._atualizar_status("Histórico limpo.")
 
     # ── Chamadas aos módulos (em threads) ──────────────────
 
@@ -1571,32 +1562,49 @@ class JanelaFlutuante:
         except UnicodeEncodeError:
             print(texto.encode("ascii", errors="replace").decode("ascii"), end="")
 
-    def _mostrar(self, estilo: str, texto: str):
-        """Adiciona texto na área de saída com estilo de cor."""
-        self._print_console(texto)
-        self.raiz.after(0, self._mostrar_ts, estilo, texto)
+    def _bolha_de(self, texto: str) -> tuple[str, str] | None:
+        """"Você: X" / "Você (voz): X" / "Sofos: X" -> ("you"/"sofos", X) —
+        vira a bolha transitória perto do núcleo. Linhas sem esse prefixo
+        (ex: "  → Executando list_files...", sub-status de tarefa) voltam
+        None: só entram no histórico, não na bolha — bate com o pedido de
+        não narrar passo a passo na tela principal."""
+        corpo = texto.strip()
+        if not corpo:
+            return None
+        m = _PREFIXO_VOCE.match(corpo)
+        if m:
+            return "you", corpo[m.end():].strip()
+        m = _PREFIXO_SOFOS.match(corpo)
+        if m:
+            return "sofos", corpo[m.end():].strip()
+        return None
 
-    def _mostrar_ts(self, estilo: str, texto: str):
-        """Thread-safe: roda na thread principal do tkinter."""
-        self.saida.configure(state="normal")
-        self.saida.insert("end", texto, estilo)
-        self.saida.see("end")
-        self.saida.configure(state="disabled")
+    def _mostrar(self, estilo: str, texto: str):
+        """Manda o texto pro histórico da página (sempre) e, se for uma
+        fala real de VOCÊ/SOFOS (não um sub-status tipo "  → ..."), também
+        pra bolha transitória perto do núcleo."""
+        self._print_console(texto)
+        self._js_call("sofosAddHistory", estilo, texto.strip("\n"))
+        bolha = self._bolha_de(texto)
+        if bolha:
+            quem, corpo = bolha
+            if corpo:
+                self._js_call("sofosAddMessage", quem, corpo)
 
     def _atualizar_status(self, texto: str):
         self._print_console(f"[status] {texto}")
-        self.raiz.after(0, self.status.configure, {"text": texto})
+        if texto == "Pronto.":
+            self._js_call("sofosSetState", "idle")
+        elif texto.startswith("🎤"):
+            self._js_call("sofosSetState", "ouvindo")
+        else:
+            self._js_call("sofosSetState", "processando", texto)
 
     def _desabilitar_botoes(self):
-        self.raiz.after(0, self._toggle_botoes, False)
+        self._js_call("sofosSetBusy", True)
 
     def _habilitar_botoes(self):
-        self.raiz.after(0, self._toggle_botoes, True)
-
-    def _toggle_botoes(self, habilitado: bool):
-        estado = "normal" if habilitado else "disabled"
-        for btn in self._todos_botoes:
-            btn.configure(state=estado)
+        self._js_call("sofosSetBusy", False)
 
 
 # ── Ponto de entrada ──────────────────────────────────────
@@ -1617,13 +1625,17 @@ def _ja_tem_instancia_rodando() -> bool:
 
 def iniciar():
     if _ja_tem_instancia_rodando():
-        messagebox.showwarning(
-            "Sofos", "O widget do Sofos já está aberto — não vou abrir uma segunda janela."
+        # win32api.MessageBox em vez de tkinter.messagebox — não sobrou
+        # nenhuma outra dependência do Tkinter nesse arquivo, não faz
+        # sentido importar o módulo inteiro só por causa desse aviso raro.
+        win32api.MessageBox(
+            0,
+            "O widget do Sofos já está aberto — não vou abrir uma segunda janela.",
+            "Sofos",
+            0x30,  # MB_ICONWARNING
         )
         return
-    raiz = tk.Tk()
-    JanelaFlutuante(raiz)
-    raiz.mainloop()
+    JanelaFlutuante().rodar()
 
 
 if __name__ == "__main__":
