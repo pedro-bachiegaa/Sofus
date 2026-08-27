@@ -69,3 +69,16 @@ SOFOS_GALLERY_DL_BROWSER = os.getenv("SOFOS_GALLERY_DL_BROWSER", "chrome")
 # cookies.txt exportado manualmente (ex: extensão "Get cookies.txt
 # LOCALLY"). Vazio por padrão — só é usado se o arquivo existir de verdade.
 SOFOS_GALLERY_DL_COOKIES_FILE = os.getenv("SOFOS_GALLERY_DL_COOKIES_FILE", "")
+
+# Envio de arquivo por e-mail (correio.py) — usa uma conta Gmail (ou outro
+# SMTP) com Senha de app: a senha normal da conta NÃO funciona aqui, o
+# Gmail exige 2FA ativado + gerar uma senha de app específica em
+# myaccount.google.com/apppasswords. Sem SOFOS_EMAIL_USER/APP_PASSWORD
+# configurados, enviar_arquivo_email avisa e nem tenta conectar.
+SOFOS_EMAIL_SMTP_HOST = os.getenv("SOFOS_EMAIL_SMTP_HOST", "smtp.gmail.com")
+SOFOS_EMAIL_SMTP_PORT = int(os.getenv("SOFOS_EMAIL_SMTP_PORT", "587"))
+SOFOS_EMAIL_USER = os.getenv("SOFOS_EMAIL_USER", "")
+SOFOS_EMAIL_APP_PASSWORD = os.getenv("SOFOS_EMAIL_APP_PASSWORD", "")
+# Destinatário padrão (o próprio Pedro) — sem configurar, cai pro mesmo
+# endereço remetente (a conta manda pra si mesma).
+SOFOS_EMAIL_DESTINO = os.getenv("SOFOS_EMAIL_DESTINO", "") or SOFOS_EMAIL_USER

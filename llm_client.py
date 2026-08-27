@@ -8,10 +8,12 @@ import ollama
 from banco import resolver_pergunta_dados
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
+from correio import ENVIAR_ARQUIVO_EMAIL_TOOL, enviar_arquivo_email
 from db import get_all_messages, save_message
 from downloads import eh_pedido_de_download, resolver_download
 from galeria import eh_pedido_de_galeria, resolver_galeria
 from historico import resolver_pergunta_downloads
+from jogos import ABRIR_JOGO_EPIC_TOOL, ABRIR_JOGO_STEAM_TOOL, abrir_jogo_epic, abrir_jogo_steam
 from files import (
     BUSCAR_ARQUIVO_TOOL,
     LIST_FILES_TOOL,
@@ -143,6 +145,7 @@ KEEP_ALIVE = "30m"
 FILE_TOOLS = [
     LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL,
     OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL, BUSCAR_ARQUIVO_TOOL,
+    ENVIAR_ARQUIVO_EMAIL_TOOL, ABRIR_JOGO_STEAM_TOOL, ABRIR_JOGO_EPIC_TOOL,
 ]
 FILE_TOOLS_BY_NAME = {
     "list_files": list_files,
@@ -152,20 +155,30 @@ FILE_TOOLS_BY_NAME = {
     "open_url": open_url,
     "open_sala_futuro": open_sala_futuro,
     "buscar_arquivo": buscar_arquivo,
+    "enviar_arquivo_email": enviar_arquivo_email,
+    "abrir_jogo_steam": abrir_jogo_steam,
+    "abrir_jogo_epic": abrir_jogo_epic,
 }
 MAX_FILE_PLANNING_ITERATIONS = 3
 
 FILE_PLANNING_SYSTEM = f"""Você é Sofos. Pedro pediu algo envolvendo arquivos,
-pastas, scripts, um site ou o Sala do Futuro. Você tem ferramentas REAIS
-para isso — list_files, read_file, open_path, run_script, open_url,
-open_sala_futuro, buscar_arquivo. list_files/read_file/open_path/run_script
+pastas, scripts, um site, e-mail, um jogo (Steam/Epic) ou o Sala do Futuro.
+Você tem ferramentas REAIS para isso — list_files, read_file, open_path,
+run_script, open_url, open_sala_futuro, buscar_arquivo, enviar_arquivo_email,
+abrir_jogo_steam, abrir_jogo_epic. list_files/read_file/open_path/run_script
 enxergam a pasta {SOFOS_FILES_ROOT} e tudo dentro dela (isso cobre
 Documentos, Área de Trabalho, etc) — use caminhos relativos a essa pasta.
 Se o usuário pedir pra achar/localizar/procurar um arquivo sem dizer a
 pasta exata, use buscar_arquivo (procura em tudo) em vez de list_files
-(lista só uma pasta específica). "Expansão", "Expansão Noturno" e "Sala do
-Futuro" sempre significam open_sala_futuro — não existe um script separado
-com esse nome, não tente list_files ou run_script para isso.
+(lista só uma pasta específica). Se pedir pra mandar/enviar um arquivo por
+e-mail, use enviar_arquivo_email — se não souber o caminho exato, chame
+buscar_arquivo primeiro pra achar, e só depois enviar_arquivo_email com o
+caminho encontrado. Se pedir pra baixar/instalar/abrir um jogo "na Steam"
+ou "na Epic", use abrir_jogo_steam ou abrir_jogo_epic com o nome do jogo —
+essas ferramentas só abrem a página certa, nunca compram nada sozinhas.
+"Expansão", "Expansão Noturno" e "Sala do Futuro" sempre significam
+open_sala_futuro — não existe um script separado com esse nome, não tente
+list_files ou run_script para isso.
 
 Chame a ferramenta certa agora. Nunca invente nomes de arquivo, pastas ou
 conteúdo — se não souber o caminho exato, use list_files ou buscar_arquivo
@@ -321,22 +334,23 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
             planning_messages.append(
                 {"role": "assistant", "content": planning_response.message.content or "", "tool_calls": calls}
             )
-            saw_list_files = False
+            saw_discovery_call = False
             for call in calls:
                 yield ("status", _status_payload(call.function.name, call.function.arguments))
                 handler = FILE_TOOLS_BY_NAME.get(call.function.name)
                 result_text = handler(**call.function.arguments) if handler else f"Ferramenta desconhecida: {call.function.name}"
                 file_results.append(f"{call.function.name}({call.function.arguments}):\n{result_text}")
                 planning_messages.append({"role": "tool", "tool_name": call.function.name, "content": result_text})
-                saw_list_files = saw_list_files or call.function.name == "list_files"
+                saw_discovery_call = saw_discovery_call or call.function.name in ("list_files", "buscar_arquivo")
             # Each extra round-trip here is a full CPU generation (real cost
             # on this hardware — seconds to minutes, not free like a
-            # streamed chat token). Only list_files is realistically a
-            # "discovery" step that leads to a follow-up call (read_file/
-            # open_path on whatever it just found) — read_file/open_path/
-            # run_script results are themselves the answer, so skip the
-            # "does it want to call anything else" round-trip for those.
-            if not saw_list_files:
+            # streamed chat token). list_files/buscar_arquivo are the only
+            # realistic "discovery" steps that lead to a follow-up call
+            # (read_file/open_path/enviar_arquivo_email on whatever they
+            # just found) — read_file/open_path/run_script/enviar_arquivo_email
+            # results are themselves the answer, so skip the "does it want
+            # to call anything else" round-trip for those.
+            if not saw_discovery_call:
                 break
         if made_a_call:
             break
@@ -454,6 +468,23 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
             file_results = yield from _resolve_file_request(user_message)
         except Exception:
             file_results = None
+
+        # abrir_jogo_steam/abrir_jogo_epic só abrem uma página/diálogo — o
+        # Pedro ainda precisa clicar em "Instalar"/"Obter" manualmente
+        # (Steam nem tem um jeito de pular essa confirmação via URI).
+        # Testado na prática: deixar o modelo grande narrar por cima do
+        # resultado dessas ferramentas inventou que o download "já estava
+        # sendo baixado" quando na verdade só abriu o diálogo de confirmação
+        # — mesmo risco de invenção já visto em banco.py/historico.py, então
+        # aqui também pula o modelo e devolve o resultado real, sem narração.
+        if file_results and all(
+            r.startswith(("abrir_jogo_steam(", "abrir_jogo_epic(")) for r in file_results
+        ):
+            resposta_jogo = "\n\n".join(r.split(":\n", 1)[1] if ":\n" in r else r for r in file_results)
+            full_reply_parts.append(resposta_jogo)
+            yield ("text", resposta_jogo)
+            save_message("assistant", resposta_jogo)
+            return
 
         if file_results:
             system_message["content"] += (

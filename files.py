@@ -97,6 +97,35 @@ def list_files(path: str = "") -> str:
     return "\n".join(lines)
 
 
+def resolve_path(relative_path: str) -> Path:
+    """Wrapper público de _resolve — pro app.py validar caminho vindo do
+    celular (download de arquivo) sem acessar o helper "privado" direto.
+    Levanta ValueError pra qualquer caminho fora da área permitida."""
+    return _resolve(relative_path)
+
+
+def list_files_entries(path: str = "") -> list[dict]:
+    """Mesma lógica do list_files, mas devolve dados estruturados (pra
+    servir de JSON no /api/files/list, usado pela aba Arquivos do
+    celular) em vez de texto formatado pro modelo."""
+    target = _resolve(path)
+    if not target.exists() or not target.is_dir():
+        return []
+
+    entries = sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
+    resultado = []
+    for entry in entries[:MAX_LIST_ENTRIES]:
+        is_dir = entry.is_dir()
+        resultado.append(
+            {
+                "name": entry.name,
+                "is_dir": is_dir,
+                "size": None if is_dir else entry.stat().st_size,
+            }
+        )
+    return resultado
+
+
 BUSCAR_ARQUIVO_TOOL = {
     "type": "function",
     "function": {
@@ -129,10 +158,14 @@ MAX_RESULTADOS_BUSCA = 30
 LIMITE_ARQUIVOS_VARRIDOS_BUSCA = 50_000  # segurança contra a busca travar numa pasta gigante
 
 
-def buscar_arquivo(nome: str) -> str:
+def _buscar_candidatos_arquivo(nome: str) -> list[str]:
+    """Lógica de busca de buscar_arquivo, sem formatação — devolve os
+    caminhos relativos encontrados (mesmo formato que _resolve aceita de
+    volta), pra quem precisa do resultado bruto (ex: correio.py, achando
+    o arquivo certo pra anexar num e-mail)."""
     nome = nome.strip()
     if not nome:
-        return "Nenhum nome informado pra buscar."
+        return []
     nome_lower = nome.lower()
 
     encontrados: list[str] = []
@@ -164,6 +197,17 @@ def buscar_arquivo(nome: str) -> str:
             if limite_atingido or len(encontrados) >= MAX_RESULTADOS_BUSCA:
                 break
 
+    return encontrados
+
+
+def buscar_candidatos_arquivo(nome: str) -> list[str]:
+    """Wrapper público de _buscar_candidatos_arquivo — pro correio.py achar
+    o arquivo certo pra anexar sem acessar o helper "privado" direto."""
+    return _buscar_candidatos_arquivo(nome)
+
+
+def buscar_arquivo(nome: str) -> str:
+    encontrados = _buscar_candidatos_arquivo(nome)
     if not encontrados:
         return f"Não encontrei nenhum arquivo com '{nome}' no nome."
 

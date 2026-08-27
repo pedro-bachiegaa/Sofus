@@ -15,6 +15,7 @@ from db import (
     log_access,
     save_message,
 )
+from files import list_files_entries, resolve_path
 from knowledge import count_knowledge_chunks, init_knowledge_db
 from llm_client import is_model_online, stream_reply
 from memory import remember_fact
@@ -130,15 +131,22 @@ def login(request: LoginRequest, http_request: Request) -> JSONResponse:
 
     response = JSONResponse({"token": token})
     # httpOnly cookie as a fallback auth path for requests that can't send a
-    # custom header (e.g. an <img> tag pointed at the future camera stream);
-    # the JSON body's token is what the mobile page uses for normal fetch()
-    # calls via the Authorization header.
+    # custom header (ex: o link de download de arquivo, ou uma <img> apontada
+    # pra um stream de câmera futuro); a JSON body's token é o que a página
+    # mobile usa nas chamadas fetch() normais via header Authorization.
+    #
+    # secure=True exigiria HTTPS — o servidor mobile roda em HTTP puro (ver
+    # abrir_servidor_remoto), então um cookie Secure nunca seria salvo pelo
+    # navegador e esse fallback ficava morto (testado na prática: download
+    # de arquivo dava 401 mesmo logado, porque dependia só desse cookie).
+    # Tailscale já criptografa o tráfego entre os dispositivos, então HTTP
+    # "puro" aqui não é texto plano na rede — segue seguro sem o Secure.
     response.set_cookie(
         "sofos_session",
         token,
         max_age=60 * 60 * 24 * 30,
         httponly=True,
-        secure=True,
+        secure=http_request.url.scheme == "https",
         samesite="strict",
     )
     return response
@@ -147,3 +155,29 @@ def login(request: LoginRequest, http_request: Request) -> JSONResponse:
 @app.get("/api/whoami")
 def whoami(_: None = Depends(require_auth)) -> dict:
     return {"status": "autenticado"}
+
+
+@app.get("/api/files/list")
+def files_list(path: str = "", _: None = Depends(require_auth)) -> dict:
+    """Lista arquivos/pastas dentro da área permitida (mesmo sandbox do
+    files.py) — usado pela aba Arquivos do celular pra navegar e baixar
+    o que estiver na pasta OneDrive do Pedro (inclui Downloads via o
+    alias "Downloads/...")."""
+    try:
+        target = resolve_path(path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(status_code=404, detail="Pasta não encontrada.")
+    return {"path": path.strip("/\\"), "entries": list_files_entries(path)}
+
+
+@app.get("/api/files/download")
+def files_download(path: str, _: None = Depends(require_auth)) -> FileResponse:
+    try:
+        target = resolve_path(path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
+    return FileResponse(target, filename=target.name)

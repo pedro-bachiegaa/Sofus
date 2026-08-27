@@ -517,7 +517,7 @@ def eh_script_generico(texto: str) -> bool:
 VERBO_TAREFA = re.compile(
     r"\b(abr[ae]|abrir|list\w+|mostr\w+|leia|ler|conte[uú]do|rod[ae]|rodar|"
     r"execut\w+|inici\w+|acess\w+|pesquis\w+|bus[cq]\w+|procur\w+|verif\w+|"
-    r"ach\w+|localiz\w+)\b",
+    r"ach\w+|localiz\w+|mand\w+|envi\w+|baix\w+|instal\w+)\b",
     re.IGNORECASE,
 )
 # "verific" sozinho não cobre "verifique" (verificar -> verific-ar, mas
@@ -529,7 +529,7 @@ ALVO_TAREFA = re.compile(
     r"\b(arquivos?|pastas?|scripts?|document\w+|desktop|[aá]rea de trabalho|"
     r"onedrive|computador|diret[oó]rio|site|navegador|internet|p[aá]gina|"
     r"google|youtube|gmail|github|link|expans[aã]o|sala|"
-    r"atividades?)\b"
+    r"atividades?|e-?mails?|steam|epic|jogos?|games?)\b"
     # OU um nome de arquivo direto, tipo "Insano.replay" — sem isso, "busca
     # Insano.replay" não batia (tinha o verbo "busca", mas nenhuma das
     # palavras-categoria acima), caía no chat normal e o modelo inventava
