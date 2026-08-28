@@ -19,6 +19,7 @@ export class SpeechService extends EventTarget {
     this._recognition = null;
     this._listening = false;
     this._autoMode = false;
+    this._lastError = null;
     this._speakingCount = 0;
     this._queue = [];
     this._pumping = false;
@@ -83,6 +84,7 @@ export class SpeechService extends EventTarget {
       }
     };
     recognition.onerror = (event) => {
+      this._lastError = event.error;
       this.dispatchEvent(new CustomEvent("error", { detail: { message: event.error } }));
     };
     recognition.onend = () => {
@@ -90,10 +92,20 @@ export class SpeechService extends EventTarget {
       this._recognition = null;
       this.dispatchEvent(new CustomEvent("end"));
 
-      if (this._autoMode) {
+      // "not-allowed" (permissão de microfone negada) e "service-not-allowed"
+      // nunca vão se resolver sozinhos — reiniciar em loop só spamma o
+      // painel de erro a cada 250ms por cima de qualquer outra coisa que
+      // devesse aparecer ali (tipo o texto sendo digitado no teclado). Erros
+      // transitórios (ex: "no-speech") continuam reiniciando normalmente.
+      const permanent = this._lastError === "not-allowed" || this._lastError === "service-not-allowed";
+      this._lastError = null;
+
+      if (this._autoMode && !permanent) {
         setTimeout(() => {
           if (this._autoMode && !this._listening) this.startListening({ continuous: true });
         }, 250);
+      } else if (permanent) {
+        this._autoMode = false;
       }
     };
 

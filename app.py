@@ -1,4 +1,5 @@
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -20,8 +21,31 @@ from knowledge import count_knowledge_chunks, init_knowledge_db
 from llm_client import is_model_online, stream_reply
 from memory import remember_fact
 from tts import synthesize_speech
+from webcam import (
+    WebcamIndisponivelError,
+    abrir_webcam,
+    content_type_mjpeg,
+    domino_resetar,
+    gerar_frames_mjpeg,
+    gerar_frames_mjpeg_cartas_preview,
+    gerar_frames_mjpeg_domino,
+    obter_ultimo_frame_cartas,
+)
+
+import cartas
 
 app = FastAPI(title="Sofos")
+
+# O widget carrega o HTML de um arquivo local (pywebview, não pelo
+# FastAPI — ver widget.py), então roda em origem file:// (manda
+# "Origin: null"). <img src> pro stream do dominó funciona cross-origin
+# sem CORS (imagem é isenta), mas o fetch() do botão "Nova partida" não —
+# sem isso aqui, o navegador bloqueia a resposta do POST /api/webcam/
+# domino-reset mesmo o servidor tendo processado certinho (testado: dava
+# "Não consegui zerar a contagem agora" mesmo com o reset acontecendo).
+# Sem credentials (cookies) nessas chamadas do widget, então "*" é seguro
+# aqui — não abre a autenticação por cookie/sessão do celular pra fora.
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 init_db()
 init_knowledge_db()
@@ -181,3 +205,105 @@ def files_download(path: str, _: None = Depends(require_auth)) -> FileResponse:
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
     return FileResponse(target, filename=target.name)
+
+
+@app.get("/api/webcam/stream")
+def webcam_stream(request: Request, _: None = Depends(require_auth)) -> StreamingResponse:
+    """Stream MJPEG ao vivo da webcam do quarto, consumido por um <img> na
+    aba Câmera do celular (static/mobile) — autenticado pelo cookie de
+    sessão do login() acima, já que <img> não manda header Authorization.
+    A captura é aberta aqui (fora do generator) pra um erro de câmera virar
+    um 503 de verdade, em vez de estourar depois que a resposta já começou."""
+    try:
+        captura = abrir_webcam()
+    except WebcamIndisponivelError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return StreamingResponse(gerar_frames_mjpeg(captura, request), media_type=content_type_mjpeg())
+
+
+@app.get("/api/webcam/domino-stream")
+def webcam_domino_stream(request: Request, _: None = Depends(require_auth)) -> StreamingResponse:
+    """Mesma câmera, mas com o contador de peças de dominó (domino.py) em
+    vez do rastreamento de mãos — consumido pelo widget (static/widget),
+    que roda no mesmo PC (loopback), então cai no bypass de auth de
+    require_auth sem precisar de PIN."""
+    try:
+        captura = abrir_webcam()
+    except WebcamIndisponivelError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return StreamingResponse(gerar_frames_mjpeg_domino(captura, request), media_type=content_type_mjpeg())
+
+
+@app.post("/api/webcam/domino-reset")
+def webcam_domino_reset(_: None = Depends(require_auth)) -> dict:
+    """Zera a contagem acumulada de peças — "Nova partida" no widget."""
+    domino_resetar()
+    return {"status": "ok"}
+
+
+@app.get("/api/webcam/cartas-preview-stream")
+def webcam_cartas_preview_stream(request: Request, _: None = Depends(require_auth)) -> StreamingResponse:
+    """Preview ao vivo pro painel de Cartas do widget — igual o stream de
+    mãos, mas guarda o último frame bruto (webcam.obter_ultimo_frame_cartas)
+    a cada iteração, pra Ler/Capturar lerem direto dali em vez de precisar
+    abrir a câmera de novo (ou depender do navegador tirar um print certo
+    do <img>, que se mostrou instável na prática)."""
+    try:
+        captura = abrir_webcam()
+    except WebcamIndisponivelError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return StreamingResponse(gerar_frames_mjpeg_cartas_preview(captura, request), media_type=content_type_mjpeg())
+
+
+def _ultimo_frame_cartas_ou_503():
+    frame = obter_ultimo_frame_cartas()
+    if frame is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Sem imagem da câmera ainda — abre o preview de Cartas e espera carregar antes de capturar.",
+        )
+    return frame
+
+
+@app.get("/api/cartas/status")
+def cartas_status(_: None = Depends(require_auth)) -> dict:
+    return cartas.calibrar_status()
+
+
+@app.post("/api/cartas/calibrar-reiniciar")
+def cartas_calibrar_reiniciar(_: None = Depends(require_auth)) -> dict:
+    cartas.calibrar_reiniciar()
+    return cartas.calibrar_status()
+
+
+@app.post("/api/cartas/calibrar-proximo")
+def cartas_calibrar_proximo(_: None = Depends(require_auth)) -> dict:
+    """Mostra a carta da vez pra câmera e chama isso — usa o último frame
+    do preview que já tá aberto (ver /api/webcam/cartas-preview-stream),
+    não abre captura nova."""
+    frame = _ultimo_frame_cartas_ou_503()
+    return cartas.calibrar_capturar(frame)
+
+
+@app.post("/api/cartas/ler")
+def cartas_ler(_: None = Depends(require_auth)) -> dict:
+    """Mesma ideia do calibrar-proximo acima — reconhece o valor
+    comparando com os moldes calibrados. Só mostra na tela, não fala mais
+    em voz (Pedro não queria narração)."""
+    frame = _ultimo_frame_cartas_ou_503()
+    valor, pontuacao, houve_carta, motivo = cartas.ler_carta(frame)
+
+    if not houve_carta:
+        texto = "Não vi nenhuma carta."
+    elif valor is None:
+        texto = "Vi uma carta, mas não reconheci o valor."
+    else:
+        texto = f"É o {valor}."
+
+    return {
+        "valor": valor,
+        "pontuacao": pontuacao,
+        "houve_carta": houve_carta,
+        "motivo": motivo,
+        "texto": texto,
+    }

@@ -406,6 +406,131 @@ canvas#core-canvas {
 .history-body::-webkit-scrollbar { width: 6px; }
 .history-body::-webkit-scrollbar-thumb { background: var(--line-bright); border-radius: 999px; }
 
+/* ── painel do contador de dominó (overlay) — mesma estrutura do
+   histórico acima, incluindo o truque do [hidden] (ver comentário lá) ── */
+
+.domino-panel {
+  position: absolute;
+  inset: 40px 0 0 0;
+  z-index: 10;
+  background: rgba(6, 8, 12, 0.97);
+  display: flex;
+  flex-direction: column;
+}
+.domino-panel[hidden] {
+  display: none;
+}
+
+.domino-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.domino-head-actions button {
+  background: none;
+  border: none;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.domino-head-actions button:hover { color: var(--amber); }
+#domino-reset,
+#cartas-recalibrar {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.12em;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 8px;
+}
+#domino-close,
+#cartas-close { font-size: 1.1rem; line-height: 1; }
+
+.domino-body {
+  flex: 1;
+  overflow: hidden;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.domino-status {
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+  color: var(--text-faint);
+}
+
+#domino-stream {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--void);
+}
+
+/* ── painel do leitor de cartas (overlay) — mesma estrutura acima ── */
+
+.cartas-panel {
+  position: absolute;
+  inset: 40px 0 0 0;
+  z-index: 10;
+  background: rgba(6, 8, 12, 0.97);
+  display: flex;
+  flex-direction: column;
+}
+.cartas-panel[hidden] {
+  display: none;
+}
+
+.cartas-body {
+  flex: 1;
+  overflow: hidden;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+#cartas-stream {
+  width: 100%;
+  max-height: 45%;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--void);
+}
+
+.cartas-resultado {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 2.4rem;
+  font-weight: 700;
+  color: var(--amber);
+  min-height: 3rem;
+}
+
+.cartas-botao-principal {
+  width: 100%;
+  padding: 12px;
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  letter-spacing: 0.08em;
+}
+
+.cartas-calibracao {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  width: 100%;
+  font-size: 0.8rem;
+  color: var(--text-faint);
+}
+.cartas-calibracao p { margin: 0 0 8px; }
+.cartas-calibracao button {
+  width: 100%;
+  padding: 8px;
+}
+
 .history-entry { white-space: pre-wrap; word-break: break-word; }
 .history-entry.destaque { color: var(--amber); }
 .history-entry.erro { color: #ff5d5d; }

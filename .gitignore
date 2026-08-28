@@ -22,3 +22,12 @@ voices/
 # pasta, então widget.py copia pra cá sozinho a cada início. Fonte de
 # verdade é sempre static/shared/holo-core.js.
 static/widget/holo-core.js
+
+# Fotos dos cantos de cada carta do SEU baralho, tiradas na calibração do
+# leitor de cartas (cartas.py) — específico da máquina/baralho de quem
+# calibrou, regenerável a qualquer momento recalibrando pelo widget.
+data/
+
+# Logs do servidor remoto (widget.py's abrir_servidor_remoto redireciona
+# stdout/stderr aqui quando aberto manualmente via script) — só runtime.
+*.log

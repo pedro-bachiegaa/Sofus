@@ -34,10 +34,14 @@ const chatInput = document.getElementById("chat-input");
 
 const tabChatButton = document.getElementById("tab-chat");
 const tabFilesButton = document.getElementById("tab-files");
+const tabCameraButton = document.getElementById("tab-camera");
 const chatView = document.getElementById("chat-view");
 const filesView = document.getElementById("files-view");
+const cameraView = document.getElementById("camera-view");
 const filesBreadcrumb = document.getElementById("files-breadcrumb");
 const filesList = document.getElementById("files-list");
+const cameraStatus = document.getElementById("camera-status");
+const cameraStream = document.getElementById("camera-stream");
 
 function authHeaders(extra = {}) {
   const token = localStorage.getItem(TOKEN_KEY);
@@ -126,6 +130,7 @@ loginForm.addEventListener("submit", async (event) => {
 
 logoutButton.addEventListener("click", () => {
   localStorage.removeItem(TOKEN_KEY);
+  stopCameraStream();
   showLogin();
 });
 
@@ -302,18 +307,58 @@ async function loadFiles(path) {
   }
 }
 
+// --- Câmera do quarto ---------------------------------------------------
+// <img> apontado direto pro /api/webcam/stream (MJPEG multipart) — o
+// navegador entende esse content-type nativamente, sem canvas nem JS extra
+// pra decodificar frame a frame. Autenticação é via cookie de sessão
+// (setado no login, ver /api/login em app.py), não pelo header
+// Authorization, porque <img> não manda headers customizados.
+//
+// O stream só existe enquanto a <img> tem esse src: sair da aba limpa o
+// src, o que fecha a conexão HTTP e faz o servidor liberar a webcam (ver
+// finally em webcam.py) — ela não fica ligada à toa em segundo plano.
+function startCameraStream() {
+  cameraStatus.textContent = "conectando...";
+  cameraStream.hidden = true;
+  cameraStream.src = `/api/webcam/stream?t=${Date.now()}`;
+}
+
+function stopCameraStream() {
+  cameraStream.removeAttribute("src");
+  cameraStream.hidden = true;
+}
+
+cameraStream.addEventListener("load", () => {
+  cameraStatus.textContent = "";
+  cameraStream.hidden = false;
+});
+
+cameraStream.addEventListener("error", () => {
+  cameraStatus.textContent = "Não consegui abrir a câmera do quarto agora.";
+  cameraStream.hidden = true;
+});
+
 function showTab(tab) {
-  const isChat = tab === "chat";
-  chatView.hidden = !isChat;
-  filesView.hidden = isChat;
-  tabChatButton.classList.toggle("tab-active", isChat);
-  tabFilesButton.classList.toggle("tab-active", !isChat);
-  if (!isChat && filesList.innerHTML === "") {
+  chatView.hidden = tab !== "chat";
+  filesView.hidden = tab !== "files";
+  cameraView.hidden = tab !== "camera";
+  tabChatButton.classList.toggle("tab-active", tab === "chat");
+  tabFilesButton.classList.toggle("tab-active", tab === "files");
+  tabCameraButton.classList.toggle("tab-active", tab === "camera");
+
+  if (tab === "files" && filesList.innerHTML === "") {
     loadFiles(currentFilesPath);
+  }
+
+  if (tab === "camera") {
+    startCameraStream();
+  } else {
+    stopCameraStream();
   }
 }
 
 tabChatButton.addEventListener("click", () => showTab("chat"));
 tabFilesButton.addEventListener("click", () => showTab("files"));
+tabCameraButton.addEventListener("click", () => showTab("camera"));
 
 checkSession();

@@ -34,9 +34,8 @@ export const CONFIG = Object.freeze({
   voice: {
     lang: "pt-BR",
     rate: 1.15,
-    autoListen: true,
   },
   debug: {
-    debugMode: true,
+    debugMode: false,
   },
 });

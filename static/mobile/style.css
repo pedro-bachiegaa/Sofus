@@ -420,6 +420,39 @@ button:disabled {
   font-size: 0.78rem;
 }
 
+/* ── Câmera do quarto ──────────────────────────────────────── */
+
+#camera-view {
+  margin-bottom: 0.85rem;
+}
+
+#camera-status {
+  min-height: 1.1rem;
+  margin: 0 0 0.6rem;
+}
+
+#camera-status:not(:empty)::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 6px var(--amber);
+  animation: pulse-dot 1s ease-in-out infinite;
+}
+
+#camera-stream {
+  display: block;
+  width: 100%;
+  max-height: 58vh;
+  object-fit: contain;
+  border-radius: 0.65rem;
+  border: 1px solid var(--panel-border);
+  background: rgba(5, 10, 20, 0.6);
+}
+
 /* ── Chat ──────────────────────────────────────────────────── */
 
 #chat-log {
@@ -533,7 +566,8 @@ button:disabled {
 @media (prefers-reduced-motion: reduce) {
   .core-hero-glow,
   .dot-online,
-  #chat-status:not(:empty)::before {
+  #chat-status:not(:empty)::before,
+  #camera-status:not(:empty)::before {
     animation: none;
   }
 }

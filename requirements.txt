@@ -24,6 +24,10 @@ elevenlabs              # voz premium, opcional (voz.py)
 mss                     # captura de tela rápida (vision.py)
 Pillow                  # manipulação de imagens (vision.py)
 
+# ── Visão — câmera do quarto ──────────────────────────────
+mediapipe               # rastreamento de mãos no stream da webcam (webcam.py) — traz
+                         # opencv-contrib-python junto, que também cobre a captura
+
 # ── Clique inteligente na tela ────────────────────────────
 pyautogui               # controle do mouse e teclado (clique.py)
 

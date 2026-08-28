@@ -7,6 +7,9 @@ import { InteractionManager } from "./interaction/InteractionManager.js";
 import { GestureEngine } from "./gesture/GestureEngine.js";
 import { Canvas2DRenderer } from "./render/Canvas2DRenderer.js";
 import { DebugOverlay } from "./debug/DebugOverlay.js";
+// SpeechService só é usado aqui pro lado de SAÍDA (falar a resposta em voz,
+// via /api/tts) — sem reconhecimento de voz/microfone, então nunca pede
+// permissão de mic nem chama startListening().
 import { SpeechService } from "./speech/SpeechService.js";
 import { sanitizeForSpeech, splitCompleteSentences } from "./speech/textUtils.js";
 import { AgentClient } from "./agent/AgentClient.js";
@@ -15,7 +18,15 @@ import { AgentPanel } from "./ui/AgentPanel.js";
 import { applyHomography } from "./vision/Homography.js";
 import { TableCalibrator } from "./vision/TableCalibrator.js";
 import { CalibrationPanel } from "./ui/CalibrationPanel.js";
+import { criarObjetosTeclado } from "./keyboard/VirtualKeyboard.js";
 
+// FASE 9 — tela reduzida ao essencial pra testar o teclado: só a mesa
+// calibrada virando um teclado visível (sem card/mic/grid de apps do FASE
+// 5–8, que eram só cenário de teste) e o painel de texto à esquerda
+// mostrando o que foi digitado/a conversa. Sem calibração salva (primeira
+// vez, ou localStorage limpo), o fluxo de 4 cantos dispara sozinho — pra
+// recalibrar depois (câmera mexeu de lugar), aperta "C" no teclado físico
+// do PC, não tem mais botão CALIBRAR na tela.
 async function main() {
   const video = document.getElementById("camera-feed");
   const canvas = document.getElementById("hud-canvas");
@@ -30,34 +41,11 @@ async function main() {
   const smoother = new LandmarkSmoother(CONFIG);
   const cursorController = new CursorController(CONFIG);
   const gestureEngine = new GestureEngine(CONFIG);
-  // FASE 5 test scene: a draggable card (rect), a click-only button (rect),
-  // and a click-only icon (circle) — enough shape/interaction variety to
-  // prove InteractionManager generalizes beyond the single FASE 4 card.
-  // button-1 doubles as the FASE 7 mic control (wired up below): with
-  // always-listening on, pinching it is a manual interrupt — cuts off
-  // whatever Sofos is saying and makes sure listening is running.
-  // "CALIBRAR" starts/redoes the FASE 8 table calibration (wired up below);
-  // it lives here, in camera space, so it's always reachable regardless of
-  // whether the table has been calibrated yet.
-  const sceneObjects = [
-    { id: "card-1", shape: "rect", x: 0.4, y: 0.4, width: 0.2, height: 0.15, label: "CARD", draggable: true },
-    { id: "button-1", shape: "rect", x: 0.05, y: 0.06, width: 0.16, height: 0.08, label: "MIC", draggable: false, activated: false },
-    { id: "icon-1", shape: "circle", cx: 0.9, cy: 0.15, radius: 0.05, label: "APP", draggable: false, activated: false },
-    { id: "calibrate-1", shape: "rect", x: 0.05, y: 0.86, width: 0.22, height: 0.08, label: "CALIBRAR", draggable: false, activated: false },
-  ];
-  const interactionManager = new InteractionManager(sceneObjects);
-
-  // FASE 8 test scene, matching the Spotify/Notícias/Sistema/Apps mockup
-  // from the spec — defined in table space ([0,1]x[0,1]) rather than camera
-  // space, so it only renders/reacts once a calibration homography exists.
-  const tableObjects = [
-    { id: "spotify", shape: "rect", x: 0.05, y: 0.08, width: 0.35, height: 0.25, label: "SPOTIFY", draggable: false, activated: false },
-    { id: "noticias", shape: "rect", x: 0.6, y: 0.08, width: 0.35, height: 0.25, label: "NOTICIAS", draggable: false, activated: false },
-    { id: "sistema", shape: "rect", x: 0.05, y: 0.67, width: 0.35, height: 0.25, label: "SISTEMA", draggable: false, activated: false },
-    { id: "apps", shape: "rect", x: 0.6, y: 0.67, width: 0.35, height: 0.25, label: "APPS", draggable: false, activated: false },
-  ];
-  const tableInteractionManager = new InteractionManager(tableObjects);
   const tableCalibrator = new TableCalibrator();
+
+  const keyboardObjects = criarObjetosTeclado();
+  const keyboardInteractionManager = new InteractionManager(keyboardObjects);
+  let textoDigitado = "";
 
   const renderer = new Canvas2DRenderer(canvas, CONFIG);
   const debugOverlay = new DebugOverlay(debugRoot);
@@ -74,10 +62,10 @@ async function main() {
   // sentence. `spoken` tracks how much of `accumulated` has already been
   // queued so each chunk only looks at the new, unspoken tail.
   // "Abrir X" commands are matched deterministically and handled locally
-  // (open the site, highlight the matching table block) instead of going
-  // through the LLM — doesn't depend on a small local model reliably
-  // recognizing the intent. Only questions/explanations (nothing matches
-  // here) fall through to the full spoken LLM answer below.
+  // (open the site) instead of going through the LLM — doesn't depend on a
+  // small local model reliably recognizing the intent. Only
+  // questions/explanations (nothing matches here) fall through to the full
+  // spoken LLM answer below.
   function handleActionIntent(intent) {
     const message = `Abrindo ${intent.label}...`;
     agentPanel.showReply(message);
@@ -87,8 +75,6 @@ async function main() {
     // the first time; the user has to allow pop-ups for this origin once,
     // after which it works normally.
     window.open(intent.url, "_blank");
-    const obj = tableObjects.find((o) => o.id === intent.id);
-    if (obj) obj.activated = true;
   }
 
   async function handleVoiceQuery(transcript) {
@@ -128,26 +114,98 @@ async function main() {
     }
   }
 
-  const micButton = sceneObjects.find((o) => o.id === "button-1");
-
-  speech.addEventListener("result", (event) => handleVoiceQuery(event.detail.transcript));
-  speech.addEventListener("error", (event) => agentPanel.showError(event.detail.message));
-  speech.addEventListener("start", () => agentPanel.showListening());
-
-  // Manual interrupt: stop Sofos talking right now and make sure we're
-  // listening again, regardless of whatever auto-restart timing is doing.
-  micButton.onActivate = () => {
-    speech.stopSpeaking();
-    if (!speech.isListening() && speech.isSupported()) {
-      speech.startListening({ continuous: true });
+  // Cada clique numa tecla chama isto uma vez. ENTER reaproveita
+  // handleVoiceQuery inteiro — mesmo caminho de matchOpenIntent +
+  // agentClient + fala da resposta que a voz usa, só que o "transcript"
+  // veio de tecla em vez de reconhecimento de voz.
+  function handleKeyPress(id) {
+    if (id === "BACKSPACE") {
+      textoDigitado = textoDigitado.slice(0, -1);
+    } else if (id === "SPACE") {
+      textoDigitado += " ";
+    } else if (id === "ENTER") {
+      const texto = textoDigitado.trim();
+      textoDigitado = "";
+      if (texto) handleVoiceQuery(texto);
+      else agentPanel.hide();
+      return;
+    } else {
+      textoDigitado += id.toLowerCase();
     }
-  };
+    agentPanel.showTyping(textoDigitado);
+  }
 
-  const calibrateButton = sceneObjects.find((o) => o.id === "calibrate-1");
-  calibrateButton.onActivate = () => {
-    tableCalibrator.start();
-    calibrationPanel.showStep(tableCalibrator.nextCornerLabel(), tableCalibrator.collectedCount());
-  };
+  // Tecla ativa por CLIQUE de verdade do mouse, não por pinça — a mesma
+  // precisão de pixel que já tirou os cards antigos "do ar" (ver commit
+  // anterior). A tecla é desenhada exatamente sobre a imagem da câmera
+  // (mesma homografia), então a mesma conversão tela -> mesa que o cursor
+  // da mão usa serve pro clique: não precisa desfazer o espelhamento do
+  // vídeo porque o clique já nasce no mesmo espaço "tela" que a homografia
+  // foi calibrada contra.
+  function hitTestKey(point, key) {
+    return (
+      point.x >= key.x &&
+      point.x <= key.x + key.width &&
+      point.y >= key.y &&
+      point.y <= key.y + key.height
+    );
+  }
+
+  // O canvas usa `object-fit: contain` (style.css) — a caixa do elemento
+  // preenche a tela inteira, mas a imagem desenhada dentro dela fica com
+  // barras pretas nas bordas sempre que a proporção da janela não bater com
+  // a da câmera (640x480). getBoundingClientRect() só dá o tamanho da CAIXA,
+  // não da imagem — usar ele direto sem descontar as barras é o motivo do
+  // clique errar tudo (ou não achar tecla nenhuma) fora de janelas 4:3.
+  function screenToCameraSpace(event) {
+    const rect = canvas.getBoundingClientRect();
+    const contentAspect = canvas.width / canvas.height;
+    const boxAspect = rect.width / rect.height;
+
+    let renderedWidth = rect.width;
+    let renderedHeight = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (boxAspect > contentAspect) {
+      renderedWidth = rect.height * contentAspect;
+      offsetX = (rect.width - renderedWidth) / 2;
+    } else {
+      renderedHeight = rect.width / contentAspect;
+      offsetY = (rect.height - renderedHeight) / 2;
+    }
+
+    return {
+      x: (event.clientX - rect.left - offsetX) / renderedWidth,
+      y: (event.clientY - rect.top - offsetY) / renderedHeight,
+    };
+  }
+
+  canvas.addEventListener("click", (event) => {
+    if (tableCalibrator.isCollecting() || !tableCalibrator.isCalibrated()) return;
+
+    const clickCameraSpace = screenToCameraSpace(event);
+    // Clique caiu numa das barras pretas (fora da imagem) — não existe
+    // posição de mesa válida pra converter.
+    if (clickCameraSpace.x < 0 || clickCameraSpace.x > 1 || clickCameraSpace.y < 0 || clickCameraSpace.y > 1) return;
+
+    const tableClick = applyHomography(tableCalibrator.getInverse(), clickCameraSpace);
+    const key = keyboardObjects.find((k) => hitTestKey(tableClick, k));
+    if (!key) return;
+
+    clickEffects.push({ x: clickCameraSpace.x, y: clickCameraSpace.y, startTime: performance.now() });
+    handleKeyPress(key.id);
+  });
+
+  // Sem botão CALIBRAR na tela — recalibrar (câmera mudou de posição) é
+  // "C" no teclado físico do PC, não interfere com nenhuma tecla do
+  // teclado virtual (que só reage a pinça, nunca a teclado físico).
+  window.addEventListener("keydown", (event) => {
+    if (event.key.toLowerCase() === "c" && !tableCalibrator.isCollecting()) {
+      tableCalibrator.start();
+      calibrationPanel.showStep(tableCalibrator.nextCornerLabel(), tableCalibrator.collectedCount());
+    }
+  });
 
   function showStatus(message) {
     statusEl.textContent = message;
@@ -172,17 +230,8 @@ async function main() {
     return;
   }
 
-  if (CONFIG.voice.autoListen) {
-    if (speech.isSupported()) {
-      speech.startListening({ continuous: true });
-    } else {
-      agentPanel.showError("Reconhecimento de voz não é suportado neste navegador.");
-    }
-  }
-
   // No saved calibration (first run, or localStorage was cleared) — start
-  // the 4-corner flow right away instead of making the user find and pinch
-  // CALIBRAR first.
+  // the 4-corner flow right away instead of making the user press C first.
   if (!tableCalibrator.isCalibrated()) {
     tableCalibrator.start();
     calibrationPanel.showStep(tableCalibrator.nextCornerLabel(), tableCalibrator.collectedCount());
@@ -231,17 +280,9 @@ async function main() {
       (effect) => now - effect.startTime < CONFIG.gesture.swipeEffectDurationMs
     );
 
-    // Drive the button's visual state from what's actually happening with
-    // the mic, rather than trusting InteractionManager's generic activate
-    // toggle — this button doesn't behave like a normal on/off switch.
-    micButton.activated = speech.isListening();
-
-    let tableObjectStates = [];
-    let objects;
+    let keyboardStates = [];
     if (tableCalibrator.isCollecting()) {
-      // Every pinch while collecting marks a table corner, not a normal
-      // click — suppress the regular scene's events for this frame so
-      // CARD/MIC/CALIBRAR don't also react to the same pinch.
+      // Every pinch while collecting marks a table corner, not a key press.
       if (gesture.events.includes("pinchstart") && cursor) {
         const done = tableCalibrator.addPoint(cursor);
         if (done) {
@@ -250,14 +291,13 @@ async function main() {
           calibrationPanel.showStep(tableCalibrator.nextCornerLabel(), tableCalibrator.collectedCount());
         }
       }
-      objects = interactionManager.update(cursor, { ...gesture, events: [] });
-    } else {
-      objects = interactionManager.update(cursor, gesture);
-      if (tableCalibrator.isCalibrated()) {
-        const inverse = tableCalibrator.getInverse();
-        const tableCursor = cursor ? applyHomography(inverse, cursor) : null;
-        tableObjectStates = tableInteractionManager.update(tableCursor, gesture);
-      }
+    } else if (tableCalibrator.isCalibrated()) {
+      const inverse = tableCalibrator.getInverse();
+      const tableCursor = cursor ? applyHomography(inverse, cursor) : null;
+      // events:[] de propósito — as teclas não ativam mais por pinça (ver o
+      // listener de clique acima), isso aqui só mantém o hover visual (a
+      // tecla acende quando o cursor da mão passa por cima).
+      keyboardStates = keyboardInteractionManager.update(tableCursor, { ...gesture, events: [] });
     }
 
     const cursorActive = gesture.state === "PINCH_HOLD";
@@ -269,15 +309,15 @@ async function main() {
       clickEffects,
       swipeEffects,
       now,
-      objects,
+      objects: [],
       gestureState: gesture.state,
-      tableObjects: tableObjectStates,
+      tableObjects: keyboardStates,
       tableHomography: tableCalibrator.getHomography(),
       calibrationPoints: tableCalibrator.isCollecting() ? tableCalibrator.getCollectedPoints() : null,
     });
 
     const firstHand = smoothedFrame && smoothedFrame.hands[0] ? smoothedFrame.hands[0] : null;
-    const activeObject = objects.find((o) => o.state !== "idle") || null;
+    const activeObject = keyboardStates.find((o) => o.state !== "idle") || null;
     debugOverlay.update({
       fps,
       trackingLatencyMs,

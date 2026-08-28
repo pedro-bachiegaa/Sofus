@@ -125,10 +125,217 @@ document.getElementById('qa-limpar').addEventListener('click', () => {
 
 document.getElementById('qa-historico').addEventListener('click', () => {
   historyPanel.hidden = !historyPanel.hidden;
+  if (!historyPanel.hidden) {
+    dominoPanel.hidden = true;
+    stopDominoStream();
+    cartasPanel.hidden = true;
+    stopCartasPreview();
+  }
 });
 
 document.getElementById('history-close').addEventListener('click', () => {
   historyPanel.hidden = true;
+});
+
+// ══════════════ contador de dominó ══════════════
+// O widget roda no mesmo PC que o servidor (pywebview carrega o HTML de um
+// arquivo local, não do FastAPI — ver widget.py), então usa a URL absoluta
+// pro loopback direto; require_auth em app.py já libera requests de
+// 127.0.0.1 sem precisar de PIN/token (mesma regra que a página mobile usa
+// pra chamadas vindas da própria máquina).
+const DOMINO_STREAM_URL = 'http://127.0.0.1:8000/api/webcam/domino-stream';
+const DOMINO_RESET_URL = 'http://127.0.0.1:8000/api/webcam/domino-reset';
+
+const dominoPanel = document.getElementById('domino-panel');
+const dominoStream = document.getElementById('domino-stream');
+const dominoStatus = document.getElementById('domino-status');
+
+function startDominoStream() {
+  dominoStatus.textContent = 'conectando...';
+  dominoStream.hidden = true;
+  dominoStream.src = `${DOMINO_STREAM_URL}?t=${Date.now()}`;
+}
+
+function stopDominoStream() {
+  dominoStream.removeAttribute('src');
+  dominoStream.hidden = true;
+}
+
+dominoStream.addEventListener('load', () => {
+  dominoStatus.textContent = '';
+  dominoStream.hidden = false;
+});
+
+dominoStream.addEventListener('error', () => {
+  dominoStatus.textContent = 'Não consegui abrir a câmera pro contador de dominó agora.';
+  dominoStream.hidden = true;
+});
+
+document.getElementById('qa-domino').addEventListener('click', () => {
+  dominoPanel.hidden = !dominoPanel.hidden;
+  if (dominoPanel.hidden) {
+    stopDominoStream();
+  } else {
+    historyPanel.hidden = true;
+    cartasPanel.hidden = true;
+    stopCartasPreview();
+    startDominoStream();
+  }
+});
+
+document.getElementById('domino-close').addEventListener('click', () => {
+  dominoPanel.hidden = true;
+  stopDominoStream();
+});
+
+document.getElementById('domino-reset').addEventListener('click', () => {
+  fetch(DOMINO_RESET_URL, { method: 'POST' }).catch(() => {
+    dominoStatus.textContent = 'Não consegui zerar a contagem agora.';
+  });
+});
+
+// ══════════════ leitor de cartas ══════════════
+// Sem stream contínuo aqui (ao contrário do dominó) — "Ler carta" é uma
+// leitura pontual (captura 1 frame, reconhece, fala o resultado), não uma
+// contagem acumulada ao longo do tempo. Calibração é obrigatória antes de
+// usar: sem molde de cada valor (tirado do SEU baralho), não tem com o
+// que comparar — ver o aviso no topo de cartas.py.
+const CARTAS_STATUS_URL = 'http://127.0.0.1:8000/api/cartas/status';
+const CARTAS_LER_URL = 'http://127.0.0.1:8000/api/cartas/ler';
+const CARTAS_CALIBRAR_PROXIMO_URL = 'http://127.0.0.1:8000/api/cartas/calibrar-proximo';
+const CARTAS_CALIBRAR_REINICIAR_URL = 'http://127.0.0.1:8000/api/cartas/calibrar-reiniciar';
+// Stream dedicado (não o mesmo da aba Câmera do celular) — com esqueleto
+// da mão desenhado só pra visualização (inofensivo, você geralmente tá
+// segurando a carta), mas o importante é que ele guarda o ÚLTIMO FRAME
+// BRUTO no servidor a cada frame (ver webcam.py) — Ler/Capturar leem
+// direto dali, então a câmera nunca precisa fechar/reabrir a cada clique.
+const CARTAS_PREVIEW_URL = 'http://127.0.0.1:8000/api/webcam/cartas-preview-stream';
+
+const cartasPanel = document.getElementById('cartas-panel');
+const cartasStream = document.getElementById('cartas-stream');
+const cartasStatus = document.getElementById('cartas-status');
+const cartasResultado = document.getElementById('cartas-resultado');
+const cartasLerBtn = document.getElementById('cartas-ler');
+const cartasCalibracao = document.getElementById('cartas-calibracao');
+const cartasProxima = document.getElementById('cartas-proxima');
+const cartasProgresso = document.getElementById('cartas-progresso');
+const cartasCapturarBtn = document.getElementById('cartas-capturar');
+
+function startCartasPreview() {
+  cartasStream.hidden = true;
+  cartasStream.src = `${CARTAS_PREVIEW_URL}?t=${Date.now()}`;
+}
+
+function stopCartasPreview() {
+  cartasStream.removeAttribute('src');
+  cartasStream.hidden = true;
+}
+
+cartasStream.addEventListener('load', () => {
+  cartasStream.hidden = false;
+});
+
+// A câmera fica aberta o tempo todo enquanto o painel tá aberto — Ler e
+// Capturar NÃO abrem uma captura nova no servidor (isso forçava fechar +
+// reabrir + reaquecer a cada clique, uns 4-5s de espera toda vez). O
+// servidor já guarda o último frame do preview sozinho (ver comentário em
+// CARTAS_PREVIEW_URL), então aqui é só um POST simples.
+//
+// (Tentei antes tirar o snapshot no navegador — desenhar o <img> num
+// <canvas> — mas descartei: precisava de crossorigin="anonymous" no <img>
+// pra não "contaminar" o canvas, e testado ao vivo isso deixava o preview
+// instável, mostrando frame corrompido/rasgado às vezes. Ler direto do
+// servidor evita o problema inteiro.)
+async function postarCartas(url) {
+  const resposta = await fetch(url, { method: 'POST' });
+  const dados = await resposta.json();
+  if (!resposta.ok) {
+    throw new Error(dados.detail || `erro ${resposta.status}`);
+  }
+  return dados;
+}
+
+function aplicarStatusCartas(status) {
+  cartasProgresso.textContent = `${status.feitas}/${status.total}`;
+  cartasProxima.textContent = status.proximo || '—';
+  cartasCalibracao.hidden = status.completo;
+  cartasLerBtn.hidden = !status.completo;
+  cartasStatus.textContent = status.completo
+    ? 'Aponte a câmera pra UMA carta e clique em Ler.'
+    : 'Calibração pendente — mostra cada carta uma vez antes de usar o leitor.';
+}
+
+async function atualizarStatusCartas() {
+  try {
+    const resposta = await fetch(CARTAS_STATUS_URL);
+    aplicarStatusCartas(await resposta.json());
+  } catch {
+    cartasStatus.textContent = 'Não consegui falar com o servidor.';
+  }
+}
+
+document.getElementById('qa-cartas').addEventListener('click', () => {
+  cartasPanel.hidden = !cartasPanel.hidden;
+  if (cartasPanel.hidden) {
+    stopCartasPreview();
+    return;
+  }
+  historyPanel.hidden = true;
+  dominoPanel.hidden = true;
+  stopDominoStream();
+  cartasResultado.textContent = '';
+  atualizarStatusCartas();
+  startCartasPreview();
+});
+
+document.getElementById('cartas-close').addEventListener('click', () => {
+  cartasPanel.hidden = true;
+  stopCartasPreview();
+});
+
+document.getElementById('cartas-recalibrar').addEventListener('click', async () => {
+  cartasStatus.textContent = 'reiniciando calibração...';
+  try {
+    const resposta = await fetch(CARTAS_CALIBRAR_REINICIAR_URL, { method: 'POST' });
+    aplicarStatusCartas(await resposta.json());
+  } catch {
+    cartasStatus.textContent = 'Não consegui reiniciar a calibração agora.';
+  }
+});
+
+cartasCapturarBtn.addEventListener('click', async () => {
+  cartasCapturarBtn.disabled = true;
+  cartasStatus.textContent = 'capturando...';
+  try {
+    const dados = await postarCartas(CARTAS_CALIBRAR_PROXIMO_URL);
+    // aplicarStatusCartas por último — ela também escreve em cartasStatus
+    // com uma mensagem genérica, e a mensagem específica desta captura
+    // (ex: "Salvei o A", ou o motivo de ter falhado) é mais útil aqui.
+    aplicarStatusCartas(dados);
+    cartasStatus.textContent = dados.mensagem;
+  } catch (erro) {
+    cartasStatus.textContent = `Não consegui capturar agora (${erro.message}).`;
+  } finally {
+    cartasCapturarBtn.disabled = false;
+  }
+});
+
+cartasLerBtn.addEventListener('click', async () => {
+  cartasLerBtn.disabled = true;
+  cartasResultado.textContent = '';
+  cartasStatus.textContent = 'lendo...';
+  try {
+    const dados = await postarCartas(CARTAS_LER_URL);
+    cartasResultado.textContent = dados.valor || (dados.houve_carta ? '?' : '');
+    // dados.motivo (quando existe) é o diagnóstico completo — ex: qual foi
+    // o melhor palpite e a confiança — mais útil na tela do que só a fala
+    // curta que o Sofos usa (dados.texto).
+    cartasStatus.textContent = dados.motivo ? `${dados.texto} (${dados.motivo})` : dados.texto;
+  } catch (erro) {
+    cartasStatus.textContent = `Não consegui ler agora (${erro.message}).`;
+  } finally {
+    cartasLerBtn.disabled = false;
+  }
 });
 
 document.getElementById('tb-close').addEventListener('click', () => {

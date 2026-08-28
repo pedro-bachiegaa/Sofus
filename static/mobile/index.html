@@ -11,7 +11,7 @@
     href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/mobile/style.css?v=4" />
+  <link rel="stylesheet" href="/static/mobile/style.css?v=5" />
 </head>
 <body>
   <div class="bg-grid" aria-hidden="true"></div>
@@ -53,6 +53,7 @@
       <div class="tabs">
         <button type="button" id="tab-chat" class="tab-button tab-active">Chat</button>
         <button type="button" id="tab-files" class="tab-button">Arquivos</button>
+        <button type="button" id="tab-camera" class="tab-button">Câmera</button>
       </div>
 
       <div id="chat-view">
@@ -70,11 +71,16 @@
         <div id="files-list"></div>
       </div>
 
+      <div id="camera-view" hidden>
+        <p id="camera-status" class="hint"></p>
+        <img id="camera-stream" alt="Câmera do quarto" hidden />
+      </div>
+
       <button id="logout-button" type="button">Encerrar sessão</button>
     </section>
   </main>
 
   <script src="/static/shared/holo-core.js"></script>
-  <script src="/static/mobile/main.js?v=4"></script>
+  <script src="/static/mobile/main.js?v=5"></script>
 </body>
 </html>

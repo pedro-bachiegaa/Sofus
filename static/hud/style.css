@@ -41,19 +41,20 @@ html, body {
 .agent-panel {
   display: none;
   position: fixed;
+  top: 24px;
+  left: 24px;
   bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
   margin: 0;
-  padding: 12px 20px;
-  background: rgba(0, 20, 25, 0.75);
+  padding: 16px 20px;
+  background: rgba(0, 20, 25, 0.8);
   border: 1px solid rgba(0, 220, 255, 0.4);
   border-radius: 8px;
   color: #00dcff;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 15px;
+  line-height: 1.6;
   white-space: pre-wrap;
-  max-width: 70vw;
+  width: 320px;
+  overflow-y: auto;
   pointer-events: none;
 }
 
