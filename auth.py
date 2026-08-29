@@ -1,5 +1,6 @@
 import hashlib
 import secrets
+import subprocess
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, Request
@@ -7,7 +8,30 @@ from fastapi import HTTPException, Request
 from config import SOFOS_MOBILE_PIN, SOFOS_SESSION_TTL_DAYS
 from db import get_connection
 
+
+def _tailscale_ip_proprio() -> str | None:
+    # Desde que o servidor passou a exigir HTTPS (Web Push, ver push.py), o
+    # próprio widget (static/widget/main.js) chama o domino/cartas pelo
+    # nome MagicDNS em vez de 127.0.0.1 — é o único jeito de bater com o
+    # nome do certificado. Isso faz a chamada sair e voltar pela interface
+    # do Tailscale, então request.client.host chega como o IP Tailscale da
+    # própria máquina, não mais "127.0.0.1". Confiar nesse IP específico é
+    # seguro: ninguém no tailnet consegue forjar pacote como se viesse dele
+    # (autenticado por WireGuard), só a própria máquina pode ser ele.
+    try:
+        resultado = subprocess.run(
+            ["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=3
+        )
+        ip = resultado.stdout.strip()
+        return ip or None
+    except Exception:
+        return None
+
+
 LOOPBACK_ADDRESSES = {"127.0.0.1", "::1"}
+_ip_tailscale_proprio = _tailscale_ip_proprio()
+if _ip_tailscale_proprio:
+    LOOPBACK_ADDRESSES.add(_ip_tailscale_proprio)
 
 
 def init_auth_db() -> None:
@@ -83,11 +107,12 @@ def _validate_token(token: str) -> bool:
 
 
 def _is_loopback(request: Request) -> bool:
-    # Requests made from the PC itself (the existing desktop UI at
-    # localhost:8000) are already behind the same trust boundary the whole
-    # app has relied on since before this feature existed — physical access
-    # to the machine. Only requests arriving from elsewhere (the Tailscale
-    # interface, in particular) need a session token.
+    # Requests made from the PC itself — either literally 127.0.0.1/::1, or
+    # (since HTTPS became mandatory) the machine's own Tailscale IP, see
+    # _tailscale_ip_proprio above — are already behind the same trust
+    # boundary the whole app has relied on since before this feature
+    # existed: physical access to the machine. Only requests arriving from
+    # a genuinely different device on the tailnet need a session token.
     host = request.client.host if request.client else None
     return host in LOOPBACK_ADDRESSES
 

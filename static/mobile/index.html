@@ -12,6 +12,10 @@
     rel="stylesheet"
   />
   <link rel="stylesheet" href="/static/mobile/style.css?v=5" />
+  <link rel="manifest" href="/static/mobile/manifest.json" />
+  <link rel="apple-touch-icon" href="/static/mobile/icons/sofos-sphere-180.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
 </head>
 <body>
   <div class="bg-grid" aria-hidden="true"></div>
@@ -48,6 +52,15 @@
       <div class="panel-head">
         <span class="dot dot-online"></span>
         <p id="dashboard-status"></p>
+      </div>
+
+      <div id="push-prompt" class="push-prompt" hidden>
+        <span>Ativar aviso de lembrete no celular?</span>
+        <button type="button" id="push-ativar-button">Ativar</button>
+      </div>
+
+      <div id="lembretes-banner" class="lembretes-banner" hidden>
+        <div id="lembretes-lista"></div>
       </div>
 
       <div class="tabs">

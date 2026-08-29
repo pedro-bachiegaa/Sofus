@@ -311,6 +311,101 @@ button:disabled {
   font-size: 0.85rem;
 }
 
+/* ── Lembretes ────────────────────────────────────────────────
+   Sem push de verdade pro celular (decisão consciente) — isso aqui
+   mostra TODOS os lembretes ainda não confirmados (futuros e vencidos)
+   toda vez que o app abre, não só na hora exata que venceu. Vencido
+   ganha destaque âmbar + rótulo; futuro fica num tom neutro, só pra
+   confirmar que foi salvo. */
+
+.push-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
+  margin-bottom: 1rem;
+  padding: 0.6rem 0.9rem;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.65rem;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+
+.push-prompt button {
+  flex: none;
+  padding: 0.4rem 0.8rem;
+  font-size: 0.8rem;
+  background: linear-gradient(135deg, var(--amber), var(--gold));
+  color: var(--bg);
+  border: none;
+  border-radius: 0.5rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lembretes-banner {
+  margin-bottom: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.lembrete-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem 0.9rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--text-dim);
+  border-radius: 0.65rem;
+}
+
+.lembrete-item.lembrete-atrasado {
+  background: rgba(224, 105, 26, 0.1);
+  border: 1px solid var(--amber-soft);
+  border-left: 3px solid var(--amber);
+}
+
+.lembrete-texto {
+  flex: 1;
+  min-width: 0;
+}
+
+.lembrete-texto .quando {
+  display: block;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  margin-bottom: 0.15rem;
+}
+
+.tag-atrasado {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0.05rem 0.4rem;
+  font-size: 0.65rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--amber);
+  border: 1px solid var(--amber-soft);
+  border-radius: 0.4rem;
+}
+
+.lembrete-texto .conteudo {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.lembrete-ok {
+  flex: none;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.8rem;
+}
+
 /* ── Abas ──────────────────────────────────────────────────── */
 
 .tabs {

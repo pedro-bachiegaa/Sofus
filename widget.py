@@ -64,6 +64,13 @@ from files import (
     run_script,
 )
 from knowledge import buscar_conhecimento_relevante, ensinar_conhecimento, extrair_ensinamento, init_knowledge_db
+from lembretes import (
+    eh_pedido_de_lembrete,
+    eh_pedido_de_listar_lembretes,
+    lembretes_checar_e_notificar,
+    resolver_lembrete,
+    resolver_listar_lembretes,
+)
 from tarefas import (
     OPEN_SALA_FUTURO_TOOL,
     SALA_FUTURO_PATTERN,
@@ -112,13 +119,26 @@ VOZ_ATIVADA = os.getenv("SOFOS_VOZ", "true").lower() == "true"
 SOFOS_DIR = Path(__file__).resolve().parent
 SERVIDOR_REMOTO_PYTHON = SOFOS_DIR / "venv" / "Scripts" / "python.exe"
 SERVIDOR_REMOTO_PORTA = 8000
-SERVIDOR_REMOTO_URL = "http://100.68.70.18:8000/mobile"
+# HTTPS (não HTTP puro) desde que o Web Push entrou (push.py) — a Push API
+# do navegador se recusa a registrar subscription fora de um contexto
+# seguro. Certificado via `tailscale cert` pro nome MagicDNS da própria
+# máquina (ver certs/), renovado a cada ~90 dias com o mesmo comando.
+SERVIDOR_REMOTO_DNS = "desktop-skqgraa.tail370c7b.ts.net"
+SERVIDOR_REMOTO_CERT = SOFOS_DIR / "certs" / f"{SERVIDOR_REMOTO_DNS}.crt"
+SERVIDOR_REMOTO_CHAVE = SOFOS_DIR / "certs" / f"{SERVIDOR_REMOTO_DNS}.key"
+SERVIDOR_REMOTO_URL = f"https://{SERVIDOR_REMOTO_DNS}:{SERVIDOR_REMOTO_PORTA}/mobile"
 
 # Intervalo (segundos) em que o widget confere se chegou conversa nova pelo
 # /mobile — widget.py e o servidor remoto (app.py) são processos separados,
 # sem estado em comum, então isso é a ponte pra uma conversa do celular
 # aparecer aqui também (e no console, via _mostrar → _print_console).
 MOBILE_POLL_INTERVAL = 2
+
+# Intervalo (segundos) em que o widget confere se algum lembrete venceu,
+# pra disparar o toast do Windows (ver lembretes.py). Não precisa ser tão
+# frequente quanto o poll do mobile — um lembrete atrasar até 1 minuto não
+# faz diferença real.
+LEMBRETE_POLL_INTERVAL = 60
 
 # Quantas mensagens (pergunta+resposta somadas) da conversa comum mandar de
 # volta pro modelo a cada turno — mesmo valor de HISTORY_LIMIT em
@@ -295,9 +315,15 @@ def abrir_servidor_remoto() -> str:
         )
     if not SERVIDOR_REMOTO_PYTHON.exists():
         return f"Não encontrei {SERVIDOR_REMOTO_PYTHON} — confere se a venv existe."
+    if not SERVIDOR_REMOTO_CERT.exists() or not SERVIDOR_REMOTO_CHAVE.exists():
+        return (
+            f"Não encontrei o certificado HTTPS em {SERVIDOR_REMOTO_CERT} — "
+            "roda `tailscale cert " + SERVIDOR_REMOTO_DNS + "` na pasta certs/ pra gerar de novo."
+        )
     subprocess.Popen(
         [str(SERVIDOR_REMOTO_PYTHON), "-m", "uvicorn", "app:app",
-         "--host", "0.0.0.0", "--port", str(SERVIDOR_REMOTO_PORTA)],
+         "--host", "0.0.0.0", "--port", str(SERVIDOR_REMOTO_PORTA),
+         "--ssl-certfile", str(SERVIDOR_REMOTO_CERT), "--ssl-keyfile", str(SERVIDOR_REMOTO_CHAVE)],
         cwd=str(SOFOS_DIR),
     )
     subiu = False
@@ -563,6 +589,7 @@ class JanelaFlutuante:
             js_api=_PonteJS(self),
         )
         threading.Thread(target=self._observar_chat_mobile, daemon=True).start()
+        threading.Thread(target=self._checar_lembretes, daemon=True).start()
 
     def rodar(self):
         # debug=False de propósito: com debug ligado (ou no padrão de
@@ -780,6 +807,26 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2d-bis: Lembrete com horário ("lembra às 15h de X") ─
+        # Só bate se achar um marcador de data/hora reconhecido (ver
+        # lembretes.py) — "lembra que X" sem horário nenhum não entra
+        # aqui, segue pro Ollama como memória comum de sempre.
+        if eh_pedido_de_lembrete(texto):
+            threading.Thread(
+                target=self._executar_lembrete,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 2d-ter: Listar lembretes ("ver meus lembretes") ────
+        # Direto do banco — sem isso, o Ollama caía no Caso 6 e INVENTAVA
+        # uma resposta plausível sem saber de verdade (testado ao vivo:
+        # disse "nenhum lembrete registrado" com um lembrete já marcado).
+        if eh_pedido_de_listar_lembretes(texto):
+            threading.Thread(target=self._executar_listar_lembretes, daemon=True).start()
+            return
+
         # ── Caso 2e: Pergunta sobre downloads passados ─────
         # Checado antes do Ollama de propósito — testado na prática, um
         # bloco de contexto sozinho não bastou pro modelo não inventar
@@ -975,6 +1022,14 @@ class JanelaFlutuante:
 
         if eh_pedido_de_galeria(texto):
             self._executar_galeria(texto)
+            return
+
+        if eh_pedido_de_lembrete(texto):
+            self._executar_lembrete(texto)
+            return
+
+        if eh_pedido_de_listar_lembretes(texto):
+            self._executar_listar_lembretes()
             return
 
         if eh_pergunta_sobre_downloads(texto):
@@ -1368,6 +1423,42 @@ class JanelaFlutuante:
         finally:
             self._habilitar_botoes()
 
+    def _executar_lembrete(self, texto: str):
+        """Cria um lembrete com horário — determinístico, sem passar pelo
+        Ollama (ver lembretes.py). Rápido (só grava no banco), mas ainda
+        assim roda em thread pra seguir o mesmo padrão dos outros casos."""
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_lembrete(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao criar lembrete: {e}\n\n")
+            self._atualizar_status("Erro ao criar lembrete.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_listar_lembretes(self):
+        """"Ver meus lembretes" — direto do banco (ver lembretes.py),
+        mesmo motivo de eh_pergunta_sobre_downloads: sem isso o Ollama
+        inventa uma resposta sem checar de verdade."""
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_listar_lembretes()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao listar lembretes: {e}\n\n")
+            self._atualizar_status("Erro ao listar lembretes.")
+        finally:
+            self._habilitar_botoes()
+
     def _executar_galeria(self, texto: str):
         """Baixa uma galeria/fotos (Instagram, X, Pixiv...) por URL via
         gallery-dl — determinístico, sem passar pelo Ollama (ver
@@ -1550,6 +1641,19 @@ class JanelaFlutuante:
                     self._mostrar("destaque", f"Você (mobile): {msg['content']}\n")
                 else:
                     self._mostrar("normal", f"Sofos (mobile): {msg['content']}\n\n")
+
+    def _checar_lembretes(self):
+        """Roda em background a partir do __init__: a cada
+        LEMBRETE_POLL_INTERVAL segundos, confere se algum lembrete venceu e
+        dispara o toast do Windows pra cada um (ver
+        lembretes.lembretes_checar_e_notificar — quem risca do banco pra
+        não notificar de novo é ela, aqui só chama)."""
+        while True:
+            time.sleep(LEMBRETE_POLL_INTERVAL)
+            try:
+                lembretes_checar_e_notificar()
+            except Exception as e:
+                self._print_console(f"[lembretes] erro ao checar: {e}")
 
     def _print_console(self, texto: str):
         """Espelha no console (PowerShell) o que aparece na janela — antes

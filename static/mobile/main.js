@@ -42,6 +42,10 @@ const filesBreadcrumb = document.getElementById("files-breadcrumb");
 const filesList = document.getElementById("files-list");
 const cameraStatus = document.getElementById("camera-status");
 const cameraStream = document.getElementById("camera-stream");
+const lembretesBanner = document.getElementById("lembretes-banner");
+const lembretesLista = document.getElementById("lembretes-lista");
+const pushPrompt = document.getElementById("push-prompt");
+const pushAtivarButton = document.getElementById("push-ativar-button");
 
 function authHeaders(extra = {}) {
   const token = localStorage.getItem(TOKEN_KEY);
@@ -103,7 +107,139 @@ async function checkSession() {
   dashboardStatus.textContent = "Conectado ao Sofos remotamente.";
   showDashboard();
   await loadHistory();
+  await loadLembretes();
+  initPush();
 }
+
+// --- Web Push -------------------------------------------------------------
+// Aviso de verdade no celular pros lembretes, mesmo com o app fechado (ver
+// push.py/sw.js) — diferente do banner de lembretes acima, que só aparece
+// quando você abre o app. Exige HTTPS (a Push API do navegador não
+// registra service worker em origem HTTP fora de localhost) e permissão de
+// notificação concedida uma vez.
+function urlBase64ToUint8Array(base64) {
+  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
+  const base64Safe = (base64 + padding).replaceAll("-", "+").replaceAll("_", "/");
+  const raw = atob(base64Safe);
+  return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
+}
+
+async function inscreverPush(registration) {
+  const response = await fetch("/api/push/vapid-public-key", { headers: authHeaders() });
+  if (!response.ok) return;
+  const { key } = await response.json();
+  if (!key) return; // VAPID não configurado no servidor (.env) — nada a fazer
+
+  const subscription = await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(key),
+  });
+
+  await fetch("/api/push/subscribe", {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(subscription.toJSON()),
+  });
+}
+
+async function initPush() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+
+  try {
+    const registration = await navigator.serviceWorker.register("/sw.js");
+
+    if (Notification.permission === "granted") {
+      const existente = await registration.pushManager.getSubscription();
+      if (!existente) await inscreverPush(registration);
+      return;
+    }
+
+    if (Notification.permission === "default") {
+      pushPrompt.hidden = false;
+      pushAtivarButton.addEventListener(
+        "click",
+        async () => {
+          pushPrompt.hidden = true;
+          const permissao = await Notification.requestPermission();
+          if (permissao === "granted") await inscreverPush(registration);
+        },
+        { once: true }
+      );
+    }
+    // "denied" — usuário já bloqueou antes, respeita e não insiste
+  } catch (exc) {
+    console.error("Não consegui ativar o Web Push:", exc);
+  }
+}
+
+// --- Lembretes ------------------------------------------------------------
+// Sem notificação push de verdade pro celular (decisão consciente, dava
+// muita infraestrutura nova pra construir) — em vez disso, toda vez que o
+// app abre (e a cada LEMBRETES_POLL_MS enquanto ficar aberto), busca TODOS
+// os lembretes ainda não confirmados (futuros e vencidos) e mostra aqui em
+// cima, visível em qualquer aba, marcando os vencidos com destaque. Cada um
+// fica na lista até você tocar "Ok".
+const LEMBRETES_POLL_MS = 30000;
+
+function formatarQuandoLembrete(iso) {
+  const quando = new Date(iso);
+  return quando.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+async function loadLembretes() {
+  try {
+    const response = await fetch("/api/lembretes/pendentes", { headers: authHeaders() });
+    if (!response.ok) return;
+    const lembretes = await response.json();
+
+    if (!lembretes.length) {
+      lembretesBanner.hidden = true;
+      lembretesLista.innerHTML = "";
+      return;
+    }
+
+    lembretesLista.innerHTML = "";
+    const agora = new Date();
+    for (const lembrete of lembretes) {
+      const atrasado = new Date(lembrete.quando) <= agora;
+
+      const item = document.createElement("div");
+      item.className = atrasado ? "lembrete-item lembrete-atrasado" : "lembrete-item";
+
+      const texto = document.createElement("div");
+      texto.className = "lembrete-texto";
+      const tag = atrasado ? '<span class="tag-atrasado">atrasado</span>' : "";
+      texto.innerHTML = `<span class="quando">${formatarQuandoLembrete(lembrete.quando)}</span>${tag}<span class="conteudo"></span>`;
+      texto.querySelector(".conteudo").textContent = lembrete.texto;
+
+      const okButton = document.createElement("button");
+      okButton.type = "button";
+      okButton.className = "lembrete-ok";
+      okButton.textContent = "Ok";
+      okButton.addEventListener("click", async () => {
+        okButton.disabled = true;
+        try {
+          await fetch(`/api/lembretes/${lembrete.id}/confirmar`, { method: "POST", headers: authHeaders() });
+          item.remove();
+          if (!lembretesLista.children.length) lembretesBanner.hidden = true;
+        } catch {
+          okButton.disabled = false;
+        }
+      });
+
+      item.appendChild(texto);
+      item.appendChild(okButton);
+      lembretesLista.appendChild(item);
+    }
+    lembretesBanner.hidden = false;
+  } catch {
+    // lembretes são um extra — não impede o resto do app de funcionar sem eles
+  }
+}
+
+setInterval(() => {
+  if (!dashboard.hidden) loadLembretes();
+}, LEMBRETES_POLL_MS);
 
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();

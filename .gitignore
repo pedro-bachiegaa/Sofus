@@ -31,3 +31,8 @@ data/
 # Logs do servidor remoto (widget.py's abrir_servidor_remoto redireciona
 # stdout/stderr aqui quando aberto manualmente via script) — só runtime.
 *.log
+
+# Certificado HTTPS do servidor mobile (gerado via `tailscale cert`,
+# exigido pelo Web Push — ver push.py) — chave privada, nunca versionar.
+# Expira em ~90 dias; regenerar com o mesmo comando quando vencer.
+certs/

@@ -5,15 +5,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from auth import create_session, init_auth_db, require_auth, verify_pin
-from config import OLLAMA_MODEL
+from config import OLLAMA_MODEL, VAPID_PUBLIC_KEY
 from db import (
+    confirmar_lembrete_mobile,
     count_memories,
     count_messages,
     get_all_messages,
     init_access_log_db,
     init_db,
     init_downloads_db,
+    listar_lembretes_pendentes,
     log_access,
+    salvar_subscription_push,
     save_message,
 )
 from files import list_files_entries, resolve_path
@@ -74,6 +77,16 @@ class RememberRequest(BaseModel):
     user_message: str
 
 
+class PushSubscriptionKeys(BaseModel):
+    p256dh: str
+    auth: str
+
+
+class PushSubscriptionRequest(BaseModel):
+    endpoint: str
+    keys: PushSubscriptionKeys
+
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse("static/index.html")
@@ -84,7 +97,7 @@ def hud() -> FileResponse:
     return FileResponse("static/hud/index.html")
 
 
-@app.get("/mobile")
+@app.api_route("/mobile", methods=["GET", "HEAD"])
 def mobile() -> FileResponse:
     # no-store pra celular nunca servir uma versão antiga da página em cache
     # — os assets (style.css/main.js) têm ?v= pra forçar recarregar quando
@@ -93,9 +106,64 @@ def mobile() -> FileResponse:
     return FileResponse("static/mobile/index.html", headers={"Cache-Control": "no-store"})
 
 
+@app.api_route("/apple-touch-icon.png", methods=["GET", "HEAD"])
+@app.api_route("/apple-touch-icon-precomposed.png", methods=["GET", "HEAD"])
+def apple_touch_icon() -> FileResponse:
+    # iOS soga essas duas URLs na raiz do site por convenção, independente
+    # de qualquer <link rel="apple-touch-icon"> na página — cobre o caso
+    # do Safari já ter "aprendido" um ícone errado pra origem antes da tag
+    # existir (foi exatamente o que aconteceu: o Pedro navegou no /mobile
+    # várias vezes durante o debug de conexão, antes desse ícone existir).
+    return FileResponse("static/mobile/icons/sofos-sphere-180.png")
+
+
+@app.get("/sw.js")
+def service_worker() -> FileResponse:
+    # Servido na raiz (não em /static/mobile/sw.js) de propósito: o escopo
+    # padrão de um service worker é a pasta de onde ele foi servido, então
+    # servir de dentro de /static/mobile/ limitaria o controle a essa
+    # pasta e o push nunca acordaria a aba do /mobile em si.
+    return FileResponse(
+        "static/mobile/sw.js",
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/api/history")
 def history(_: None = Depends(require_auth)) -> list[dict]:
     return get_all_messages()
+
+
+@app.get("/api/lembretes/pendentes")
+def lembretes_pendentes(_: None = Depends(require_auth)) -> list[dict]:
+    """TODOS os lembretes ainda não confirmados — futuros e vencidos
+    juntos, ordenados por data (ver lembretes.py). Antes só mostrava os
+    vencidos, mas aí um lembrete marcado pra amanhã não aparecia em
+    lugar nenhum do celular até vencer; agora aparece direto, e o
+    front-end (main.js) marca visualmente qual já está atrasado
+    comparando `quando` (horário local sem timezone) com a hora atual."""
+    return listar_lembretes_pendentes()
+
+
+@app.post("/api/lembretes/{lembrete_id}/confirmar")
+def lembretes_confirmar(lembrete_id: int, _: None = Depends(require_auth)) -> dict:
+    confirmar_lembrete_mobile(lembrete_id)
+    return {"status": "ok"}
+
+
+@app.get("/api/push/vapid-public-key")
+def push_vapid_public_key(_: None = Depends(require_auth)) -> dict:
+    """A chave pública é segura de expor — é o "endereço" que o navegador
+    usa pra criptografar a inscrição, não dá acesso a mandar push (isso
+    exige a privada, que só o servidor tem, ver push.py)."""
+    return {"key": VAPID_PUBLIC_KEY}
+
+
+@app.post("/api/push/subscribe")
+def push_subscribe(request: PushSubscriptionRequest, _: None = Depends(require_auth)) -> dict:
+    salvar_subscription_push(request.endpoint, request.keys.p256dh, request.keys.auth)
+    return {"status": "ok"}
 
 
 @app.get("/api/stats")

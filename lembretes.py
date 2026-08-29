@@ -1,0 +1,279 @@
+"""Lembretes com horário ("lembra às 15h de ligar pro dentista").
+
+Detecção e extração de data/hora 100% determinísticas (regex), mesmo
+motivo do downloads.py — um modelo pequeno rodando local é ruim de
+propósito em aritmética de data ("amanhã" vs hoje, que dia é sexta que
+vem), e aqui não sobra ambiguidade real pra justificar passar por ele.
+
+Avisa de três jeitos, todos via a mesma thread de fundo em widget.py que
+confere a cada minuto (ver lembretes_checar_e_notificar):
+  - Desktop: toast do Windows, na hora exata do lembrete.
+  - Web Push: notificação de verdade no celular (push.py), mesmo com o
+    app fechado — dispara com antecedência configurável (padrão 1h antes,
+    ver LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS em config.py), não na hora
+    exata. Exige o celular ter aceitado notificações uma vez no /mobile.
+  - Celular (banner): aparece no /mobile toda vez que abrir, futuros e
+    vencidos juntos, até confirmar (ver db.listar_lembretes_pendentes) —
+    complementa o push pra quando você tiver desativado notificação ou
+    ainda não aceitou no aparelho.
+"""
+
+import re
+from datetime import datetime, timedelta
+
+from config import LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS
+from db import (
+    criar_lembrete,
+    listar_lembretes_pendentes,
+    listar_lembretes_pendentes_desktop,
+    listar_lembretes_pendentes_push,
+    marcar_notificado_desktop,
+    marcar_push_notificado,
+)
+from push import enviar_push
+
+DIAS_SEMANA = {
+    "domingo": 6,
+    "segunda": 0,
+    "segunda-feira": 0,
+    "terca": 1,
+    "terça": 1,
+    "terca-feira": 1,
+    "terça-feira": 1,
+    "quarta": 2,
+    "quarta-feira": 2,
+    "quinta": 3,
+    "quinta-feira": 3,
+    "sexta": 4,
+    "sexta-feira": 4,
+    "sabado": 5,
+    "sábado": 5,
+}
+
+_VERBO_LEMBRAR = re.compile(r"\b(me\s+)?lembr\w*\b", re.IGNORECASE)
+_DAQUI_A = re.compile(r"\bdaqui\s+a\s+(\d+)\s*(minuto|min|hora|dia)s?\b", re.IGNORECASE)
+_DEPOIS_DE_AMANHA = re.compile(r"\bdepois\s+de\s+amanh[ãa]\b", re.IGNORECASE)
+_AMANHA = re.compile(r"\bamanh[ãa]\b", re.IGNORECASE)
+_HOJE = re.compile(r"\bhoje\b", re.IGNORECASE)
+_DIA_SEMANA = re.compile(
+    r"\b(domingo|segunda(?:-feira)?|ter[çc]a(?:-feira)?|quarta(?:-feira)?|"
+    r"quinta(?:-feira)?|sexta(?:-feira)?|s[áa]bado)\b",
+    re.IGNORECASE,
+)
+# Fallback quando não tem hora exata — "lembra segunda de manhã" sem "às Xh"
+_PERIODO_DIA = re.compile(r"\b(?:de\s+|[àa]\s+)?(manh[ãa]|tarde|noite)\b", re.IGNORECASE)
+_HORA_POR_PERIODO = {"manha": 9, "manhã": 9, "tarde": 15, "noite": 20}
+# "às 15h", "as 15:30", "15h", "15:30h" — a hora sozinha só conta como
+# marcador de horário quando tem "às/as" na frente OU o "h" depois, pra não
+# confundir com qualquer número solto na frase ("liga pro 15589...").
+_HORA = re.compile(r"\b(?:[àa]s\s*)?(\d{1,2})(?:[:h](\d{2}))?h?\b(?=\s|$)", re.IGNORECASE)
+_HORA_EXIGE_MARCADOR = re.compile(r"\b[àa]s\s*\d{1,2}|\b\d{1,2}[:h]\d{2}|\b\d{1,2}h\b", re.IGNORECASE)
+
+# Conectores soltos no início do texto restante depois de tirar o verbo e
+# a expressão de data/hora — "lembra às 15h DE ligar" só deixa "ligar" se
+# tirar esse "de" também.
+_CONECTOR_INICIAL = re.compile(r"^\s*(de|que|pra|para|sobre)\s+", re.IGNORECASE)
+
+
+def _proxima_ocorrencia_dia_semana(base: datetime, dia_semana_alvo: int) -> datetime:
+    # dias_ate pode dar 0 (hoje é o dia da semana pedido) — nesse caso
+    # ainda não dá pra saber se "sexta às 18h" dito numa sexta de manhã é
+    # hoje ou semana que vem sem saber a hora ainda, então deixa hoje como
+    # candidato válido aqui; quem chama empurra 7 dias se, com a hora já
+    # somada, o resultado cair no passado (ver interpretar_pedido).
+    dias_ate = (dia_semana_alvo - base.weekday()) % 7
+    return base + timedelta(days=dias_ate)
+
+
+def _remover_trecho(texto: str, match: re.Match) -> str:
+    return (texto[: match.start()] + " " + texto[match.end() :]).strip()
+
+
+def interpretar_pedido(texto: str, agora: datetime | None = None):
+    """Tenta extrair (quando: datetime, conteudo: str) de um pedido de
+    lembrete em português natural. Devolve None se não achar nenhum
+    marcador de data/hora reconhecido (nesse caso, não é um pedido de
+    lembrete com horário — pode ser "lembra que" de memória comum, por
+    exemplo, que segue pro fluxo normal)."""
+    agora = agora or datetime.now()
+    restante = texto
+
+    m = _DAQUI_A.search(restante)
+    if m:
+        quantidade = int(m.group(1))
+        unidade = m.group(2).lower()
+        if unidade.startswith("min"):
+            delta = timedelta(minutes=quantidade)
+        elif unidade.startswith("hora"):
+            delta = timedelta(hours=quantidade)
+        else:
+            delta = timedelta(days=quantidade)
+        quando = agora + delta
+        restante = _remover_trecho(restante, m)
+        conteudo = _limpar_conteudo(restante)
+        return (quando, conteudo) if conteudo else None
+
+    base_data = None
+    veio_de_dia_semana = False
+
+    m = _DEPOIS_DE_AMANHA.search(restante)
+    if m:
+        base_data = (agora + timedelta(days=2)).date()
+        restante = _remover_trecho(restante, m)
+    else:
+        m = _AMANHA.search(restante)
+        if m:
+            base_data = (agora + timedelta(days=1)).date()
+            restante = _remover_trecho(restante, m)
+        else:
+            m = _DIA_SEMANA.search(restante)
+            if m:
+                alvo = DIAS_SEMANA[m.group(1).lower()]
+                base_data = _proxima_ocorrencia_dia_semana(agora, alvo).date()
+                veio_de_dia_semana = True
+                restante = _remover_trecho(restante, m)
+            else:
+                m = _HOJE.search(restante)
+                if m:
+                    base_data = agora.date()
+                    restante = _remover_trecho(restante, m)
+
+    hora, minuto = None, 0
+    if _HORA_EXIGE_MARCADOR.search(restante):
+        m = _HORA.search(restante)
+        if m:
+            hora = int(m.group(1))
+            minuto = int(m.group(2)) if m.group(2) else 0
+            restante = _remover_trecho(restante, m)
+    if hora is None:
+        m = _PERIODO_DIA.search(restante)
+        if m:
+            hora = _HORA_POR_PERIODO[m.group(1).lower()]
+            restante = _remover_trecho(restante, m)
+
+    if base_data is None and hora is None:
+        return None  # nenhum sinal de data/hora — não é um pedido de lembrete com horário
+
+    if hora is None:
+        hora = 9  # data sem hora explícita ("lembra amanhã de X") — padrão 9h
+
+    if base_data is None:
+        quando = agora.replace(hour=hora, minute=minuto, second=0, microsecond=0)
+        if quando <= agora:
+            quando += timedelta(days=1)  # já passou hoje — assume amanhã
+    else:
+        quando = datetime.combine(base_data, datetime.min.time()).replace(hour=hora, minute=minuto)
+        # "sexta às 18h" dito numa sexta de manhã é hoje mesmo; só empurra
+        # 7 dias se, com a hora somada, já tiver passado (dito numa sexta
+        # à noite, aí sim é semana que vem).
+        if veio_de_dia_semana and quando <= agora:
+            quando += timedelta(days=7)
+
+    conteudo = _limpar_conteudo(restante)
+    return (quando, conteudo) if conteudo else None
+
+
+def _limpar_conteudo(restante: str) -> str:
+    sem_verbo = _VERBO_LEMBRAR.sub("", restante, count=1).strip()
+    sem_conector = _CONECTOR_INICIAL.sub("", sem_verbo).strip()
+    return re.sub(r"\s{2,}", " ", sem_conector).strip(" .,")
+
+
+def eh_pedido_de_lembrete(texto: str) -> bool:
+    if not _VERBO_LEMBRAR.search(texto):
+        return False
+    return interpretar_pedido(texto) is not None
+
+
+# "lembrete(s)" aqui é SUBSTANTIVO ("ver meus lembretes"), não o verbo
+# "lembrar" que eh_pedido_de_lembrete detecta — os dois padrões não se
+# confundem: um pedido de criar tem verbo + horário, um pedido de listar
+# tem o substantivo + um verbo de consulta, sem nenhum marcador de
+# data/hora novo (interpretar_pedido não entra em jogo aqui).
+_SUBSTANTIVO_LEMBRETE = re.compile(r"\blembretes?\b", re.IGNORECASE)
+_VERBO_CONSULTA = re.compile(r"\b(ver|ve|mostr\w*|quais?|list\w*|tenho|que)\b", re.IGNORECASE)
+
+
+def eh_pedido_de_listar_lembretes(texto: str) -> bool:
+    return bool(_SUBSTANTIVO_LEMBRETE.search(texto)) and bool(_VERBO_CONSULTA.search(texto))
+
+
+def _formatar_quando(quando: datetime) -> str:
+    hoje = datetime.now().date()
+    hora_str = quando.strftime("%H:%M")
+    if quando.date() == hoje:
+        return f"hoje às {hora_str}"
+    if quando.date() == hoje + timedelta(days=1):
+        return f"amanhã às {hora_str}"
+    dias = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+    return f"{dias[quando.weekday()]} ({quando.strftime('%d/%m')}) às {hora_str}"
+
+
+def resolver_lembrete(texto: str) -> str:
+    """Chamado depois que eh_pedido_de_lembrete já confirmou que dá pra
+    extrair data/hora — cria o lembrete e devolve a frase de confirmação
+    (widget.py mostra e fala essa string, mesmo formato de
+    resolver_download)."""
+    resultado = interpretar_pedido(texto)
+    if resultado is None:
+        return "Entendi que é um lembrete, mas não consegui identificar o horário — tenta de novo dizendo um horário claro, tipo 'lembra às 15h de...' ou 'lembra amanhã de...'."
+
+    quando, conteudo = resultado
+    criar_lembrete(conteudo, quando.isoformat())
+    return f"Beleza, vou te lembrar {_formatar_quando(quando)} de {conteudo}."
+
+
+def resolver_listar_lembretes() -> str:
+    """Resposta pra "ver meus lembretes"/"quais lembretes eu tenho" —
+    direto do banco, sem passar pelo Ollama (senão ele inventa uma
+    resposta plausível sem saber de verdade, como testado ao vivo: disse
+    "nenhum lembrete registrado" quando na verdade tinha um marcado)."""
+    pendentes = listar_lembretes_pendentes()
+    if not pendentes:
+        return "Você não tem nenhum lembrete pendente."
+
+    itens = [f"{_formatar_quando(datetime.fromisoformat(l['quando']))}: {l['texto']}" for l in pendentes]
+    if len(itens) == 1:
+        return f"Você tem 1 lembrete — {itens[0]}."
+    return f"Você tem {len(itens)} lembretes: " + "; ".join(itens) + "."
+
+
+def lembretes_checar_e_notificar() -> None:
+    """Chamado periodicamente (thread de fundo em widget.py) — dispara um
+    toast do Windows pra cada lembrete vencido ainda não notificado, e um
+    Web Push pro celular pra cada lembrete que já entrou na janela de
+    antecedência (ver LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS)."""
+    agora = datetime.now()
+    agora_iso = agora.isoformat()
+
+    for lembrete in listar_lembretes_pendentes_desktop(agora_iso):
+        _notificar_desktop(lembrete["texto"])
+        marcar_notificado_desktop(lembrete["id"])
+
+    for lembrete in listar_lembretes_pendentes_push():
+        quando = datetime.fromisoformat(lembrete["quando"])
+        gatilho = quando - timedelta(minutes=LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS)
+        if gatilho <= agora:
+            _notificar_push(lembrete["texto"], quando, agora)
+            marcar_push_notificado(lembrete["id"])
+
+
+def _notificar_desktop(texto: str) -> None:
+    try:
+        from winotify import Notification
+
+        toast = Notification(app_id="Sofos", title="Lembrete", msg=texto)
+        toast.show()
+    except Exception as exc:
+        print(f"[lembretes] não consegui mostrar o toast do Windows: {exc}")
+
+
+def _notificar_push(texto: str, quando: datetime, agora: datetime) -> None:
+    if quando <= agora:
+        corpo = texto  # já venceu quando o servidor conferiu (ex: ficou desligado) — sem "daqui a"
+    else:
+        corpo = f"{texto} — {_formatar_quando(quando)}"
+    try:
+        enviar_push("Lembrete", corpo)
+    except Exception as exc:
+        print(f"[lembretes] não consegui mandar o Web Push: {exc}")

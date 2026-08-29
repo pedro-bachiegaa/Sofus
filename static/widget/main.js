@@ -140,11 +140,15 @@ document.getElementById('history-close').addEventListener('click', () => {
 // ══════════════ contador de dominó ══════════════
 // O widget roda no mesmo PC que o servidor (pywebview carrega o HTML de um
 // arquivo local, não do FastAPI — ver widget.py), então usa a URL absoluta
-// pro loopback direto; require_auth em app.py já libera requests de
-// 127.0.0.1 sem precisar de PIN/token (mesma regra que a página mobile usa
-// pra chamadas vindas da própria máquina).
-const DOMINO_STREAM_URL = 'http://127.0.0.1:8000/api/webcam/domino-stream';
-const DOMINO_RESET_URL = 'http://127.0.0.1:8000/api/webcam/domino-reset';
+// pro servidor local. Desde que o Web Push (push.py) exigiu HTTPS, o
+// servidor só fala TLS — e o certificado (via `tailscale cert`) só é
+// válido pro nome MagicDNS da máquina, não pra 127.0.0.1, então a chamada
+// tem que sair por esse nome mesmo sendo local. auth.py já libera esse
+// caso (o IP Tailscale da própria máquina entra na mesma lista de
+// bypass que 127.0.0.1 — ver _tailscale_ip_proprio).
+const SERVIDOR_LOCAL = 'https://desktop-skqgraa.tail370c7b.ts.net:8000';
+const DOMINO_STREAM_URL = `${SERVIDOR_LOCAL}/api/webcam/domino-stream`;
+const DOMINO_RESET_URL = `${SERVIDOR_LOCAL}/api/webcam/domino-reset`;
 
 const dominoPanel = document.getElementById('domino-panel');
 const dominoStream = document.getElementById('domino-stream');
@@ -200,16 +204,16 @@ document.getElementById('domino-reset').addEventListener('click', () => {
 // contagem acumulada ao longo do tempo. Calibração é obrigatória antes de
 // usar: sem molde de cada valor (tirado do SEU baralho), não tem com o
 // que comparar — ver o aviso no topo de cartas.py.
-const CARTAS_STATUS_URL = 'http://127.0.0.1:8000/api/cartas/status';
-const CARTAS_LER_URL = 'http://127.0.0.1:8000/api/cartas/ler';
-const CARTAS_CALIBRAR_PROXIMO_URL = 'http://127.0.0.1:8000/api/cartas/calibrar-proximo';
-const CARTAS_CALIBRAR_REINICIAR_URL = 'http://127.0.0.1:8000/api/cartas/calibrar-reiniciar';
+const CARTAS_STATUS_URL = `${SERVIDOR_LOCAL}/api/cartas/status`;
+const CARTAS_LER_URL = `${SERVIDOR_LOCAL}/api/cartas/ler`;
+const CARTAS_CALIBRAR_PROXIMO_URL = `${SERVIDOR_LOCAL}/api/cartas/calibrar-proximo`;
+const CARTAS_CALIBRAR_REINICIAR_URL = `${SERVIDOR_LOCAL}/api/cartas/calibrar-reiniciar`;
 // Stream dedicado (não o mesmo da aba Câmera do celular) — com esqueleto
 // da mão desenhado só pra visualização (inofensivo, você geralmente tá
 // segurando a carta), mas o importante é que ele guarda o ÚLTIMO FRAME
 // BRUTO no servidor a cada frame (ver webcam.py) — Ler/Capturar leem
 // direto dali, então a câmera nunca precisa fechar/reabrir a cada clique.
-const CARTAS_PREVIEW_URL = 'http://127.0.0.1:8000/api/webcam/cartas-preview-stream';
+const CARTAS_PREVIEW_URL = `${SERVIDOR_LOCAL}/api/webcam/cartas-preview-stream`;
 
 const cartasPanel = document.getElementById('cartas-panel');
 const cartasStream = document.getElementById('cartas-stream');

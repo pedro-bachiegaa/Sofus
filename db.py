@@ -161,3 +161,155 @@ def get_downloads_recentes(limite: int = 15) -> list[dict]:
     ).fetchall()
     conn.close()
     return [dict(row) for row in rows]
+
+
+def init_lembretes_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS lembretes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            texto TEXT NOT NULL,
+            quando TEXT NOT NULL,
+            criado_em TEXT NOT NULL,
+            notificado_desktop INTEGER NOT NULL DEFAULT 0,
+            confirmado_mobile INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    # ADD COLUMN em cima de CREATE TABLE IF NOT EXISTS porque o banco do
+    # Pedro já tinha a tabela `lembretes` antes do Web Push existir — sem
+    # isso, quem já usava lembretes ficaria com um banco desatualizado pra
+    # sempre (CREATE TABLE IF NOT EXISTS não altera tabela já existente).
+    try:
+        conn.execute("ALTER TABLE lembretes ADD COLUMN push_notificado INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass  # coluna já existe
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            endpoint TEXT NOT NULL UNIQUE,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            criado_em TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+# `quando` é sempre horário LOCAL sem timezone (ex: "2026-08-28T15:00:00"),
+# não UTC como `criado_em` — é o que o Pedro disse ("às 15h"), comparado
+# direto contra datetime.now() local em lembretes.py. Único usuário, única
+# máquina, então não vale a complexidade de converter timezone aqui.
+def criar_lembrete(texto: str, quando_iso: str) -> int:
+    init_lembretes_db()  # widget.py roda sozinho, sem passar pela inicialização do servidor
+    conn = get_connection()
+    cursor = conn.execute(
+        "INSERT INTO lembretes (texto, quando, criado_em) VALUES (?, ?, ?)",
+        (texto, quando_iso, _now()),
+    )
+    conn.commit()
+    novo_id = cursor.lastrowid
+    conn.close()
+    return novo_id
+
+
+def listar_lembretes_pendentes_desktop(agora_iso: str) -> list[dict]:
+    """Lembretes cujo horário já chegou e ainda não geraram o toast do
+    Windows — widget.py chama isso periodicamente."""
+    init_lembretes_db()
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT id, texto, quando FROM lembretes "
+        "WHERE notificado_desktop = 0 AND quando <= ? ORDER BY quando ASC",
+        (agora_iso,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def marcar_notificado_desktop(lembrete_id: int) -> None:
+    conn = get_connection()
+    conn.execute("UPDATE lembretes SET notificado_desktop = 1 WHERE id = ?", (lembrete_id,))
+    conn.commit()
+    conn.close()
+
+
+def listar_lembretes_pendentes_push() -> list[dict]:
+    """Lembretes que ainda não mandaram Web Push — lembretes.py confere em
+    Python se já bateu a antecedência (quando - LEMBRETE_ANTECEDENCIA_PUSH_
+    MINUTOS <= agora), mais simples que fazer aritmética de data no SQL."""
+    init_lembretes_db()
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT id, texto, quando FROM lembretes "
+        "WHERE push_notificado = 0 AND confirmado_mobile = 0 ORDER BY quando ASC"
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def marcar_push_notificado(lembrete_id: int) -> None:
+    conn = get_connection()
+    conn.execute("UPDATE lembretes SET push_notificado = 1 WHERE id = ?", (lembrete_id,))
+    conn.commit()
+    conn.close()
+
+
+def salvar_subscription_push(endpoint: str, p256dh: str, auth: str) -> None:
+    """INSERT OR REPLACE pelo endpoint — cada dispositivo/navegador gera um
+    endpoint próprio, então recadastrar (ex: depois de limpar dados do
+    navegador) só atualiza a linha em vez de duplicar."""
+    init_lembretes_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO push_subscriptions (endpoint, p256dh, auth, criado_em) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth",
+        (endpoint, p256dh, auth, _now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def listar_subscriptions_push() -> list[dict]:
+    init_lembretes_db()
+    conn = get_connection()
+    rows = conn.execute("SELECT endpoint, p256dh, auth FROM push_subscriptions").fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def remover_subscription_push(endpoint: str) -> None:
+    """Chamado quando o navegador devolve 404/410 pro endpoint — a
+    inscrição expirou ou foi revogada do lado do navegador, então não
+    adianta tentar de novo."""
+    conn = get_connection()
+    conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
+    conn.commit()
+    conn.close()
+
+
+def listar_lembretes_pendentes(limite: int = 20) -> list[dict]:
+    """TODOS os lembretes ainda não confirmados — futuros e vencidos
+    juntos, ordenados por data. Usado por "quais são meus lembretes"
+    (widget) e pela lista de lembretes do /mobile, que marca visualmente
+    os já vencidos comparando `quando` com a hora atual."""
+    init_lembretes_db()
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT id, texto, quando FROM lembretes "
+        "WHERE confirmado_mobile = 0 ORDER BY quando ASC LIMIT ?",
+        (limite,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def confirmar_lembrete_mobile(lembrete_id: int) -> None:
+    conn = get_connection()
+    conn.execute("UPDATE lembretes SET confirmado_mobile = 1 WHERE id = ?", (lembrete_id,))
+    conn.commit()
+    conn.close()

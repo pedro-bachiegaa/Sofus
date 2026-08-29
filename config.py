@@ -82,3 +82,15 @@ SOFOS_EMAIL_APP_PASSWORD = os.getenv("SOFOS_EMAIL_APP_PASSWORD", "")
 # Destinatário padrão (o próprio Pedro) — sem configurar, cai pro mesmo
 # endereço remetente (a conta manda pra si mesma).
 SOFOS_EMAIL_DESTINO = os.getenv("SOFOS_EMAIL_DESTINO", "") or SOFOS_EMAIL_USER
+
+# Web Push pros lembretes (push.py) — chaves VAPID geradas uma vez só, ver
+# comentário no .env sobre nunca regenerar com inscrições já ativas (invalida
+# todo celular já inscrito).
+VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "")
+VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "")
+VAPID_CLAIMS_EMAIL = os.getenv("VAPID_CLAIMS_EMAIL", "")
+
+# Quanto antes do horário marcado o Sofos manda o Web Push (a antecedência
+# só vale pro push — o toast do desktop e o banner do /mobile continuam
+# batendo exatamente no horário do lembrete).
+LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS = int(os.getenv("SOFOS_LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS", "60"))
