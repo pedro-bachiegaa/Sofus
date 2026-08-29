@@ -346,6 +346,10 @@ document.getElementById('tb-close').addEventListener('click', () => {
   window.pywebview.api.fechar();
 });
 
+document.getElementById('qa-servidor').addEventListener('click', () => {
+  window.pywebview.api.reiniciar_servidor();
+});
+
 setState('idle');
 
 // avisa o Python que a página terminou de carregar e já pode chamar as

@@ -63,7 +63,27 @@ from files import (
     read_file,
     run_script,
 )
+from financas import (
+    eh_pedido_de_registrar_gasto,
+    eh_pedido_de_resumo_financeiro,
+    resolver_registrar_gasto,
+    resolver_resumo_financeiro,
+    sincronizar_lembretes_contas_fixas,
+)
 from knowledge import buscar_conhecimento_relevante, ensinar_conhecimento, extrair_ensinamento, init_knowledge_db
+from vingadores import (
+    eh_pedido_de_marcar_assistido,
+    eh_pedido_de_proximo_assistir,
+    eh_pedido_de_quantos_faltam,
+    eh_pedido_de_ultimo_assistido,
+    extrair_numero_episodio,
+    extrair_titulo_para_marcar,
+    marcar_assistido,
+    marcar_episodio_assistido,
+    proximo_a_assistir,
+    quantos_faltam,
+    ultimo_assistido,
+)
 from lembretes import (
     eh_pedido_de_lembrete,
     eh_pedido_de_listar_lembretes,
@@ -164,6 +184,7 @@ def _eh_pedido_de_camera(texto: str) -> bool:
 
 _VERBO_ABRIR_SERVIDOR = re.compile(r"\b(abr\w+|lig\w+|inici\w+|sob\w+|levant\w+)\b", re.IGNORECASE)
 _VERBO_FECHAR_SERVIDOR = re.compile(r"\b(deslig\w+|fech\w+|encerr\w+|derrub\w+|par\w+)\b", re.IGNORECASE)
+_VERBO_REINICIAR_SERVIDOR = re.compile(r"\b(reinici\w+|resetar?|reset\w+)\b", re.IGNORECASE)
 _ALVO_SERVIDOR = re.compile(r"\bservidor\b", re.IGNORECASE)
 _REMOTO_HINT = re.compile(r"\b(remot\w+|celular|mobile|tailscale)\b", re.IGNORECASE)
 # "ligado" bate em _VERBO_ABRIR_SERVIDOR (lig\w+) também — por isso o status
@@ -192,6 +213,14 @@ def _eh_pedido_de_abrir_servidor_remoto(texto: str) -> bool:
 
 def _eh_pedido_de_fechar_servidor_remoto(texto: str) -> bool:
     if not (_VERBO_FECHAR_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto)):
+        return False
+    if _eh_ambiguo_com_sala_futuro(texto):
+        return bool(_REMOTO_HINT.search(texto))
+    return True
+
+
+def _eh_pedido_de_reiniciar_servidor_remoto(texto: str) -> bool:
+    if not (_VERBO_REINICIAR_SERVIDOR.search(texto) and _ALVO_SERVIDOR.search(texto)):
         return False
     if _eh_ambiguo_com_sala_futuro(texto):
         return bool(_REMOTO_HINT.search(texto))
@@ -365,6 +394,41 @@ def fechar_servidor_remoto() -> str:
     except subprocess.CalledProcessError as exc:
         return f"Não consegui fechar o servidor: {exc}"
     return "Servidor remoto desligado."
+
+
+def reiniciar_servidor_remoto() -> str:
+    """Fecha (se estiver no ar) e abre de novo — um comando só em vez de
+    precisar pedir "desliga" e depois "liga" separado. Único jeito de
+    pegar mudança de código Python (app.py/db.py/etc) sem precisar sair
+    fechando/abrindo na mão toda vez que mexo em algo do servidor mobile."""
+    estava_no_ar = _servidor_remoto_no_ar()
+    if estava_no_ar:
+        resultado_fechar = fechar_servidor_remoto()
+        if "Não consegui" in resultado_fechar:
+            return resultado_fechar  # não adianta tentar abrir de novo se nem fechou
+        time.sleep(1)
+
+    if not _servidor_remoto_no_ar():  # abrir_servidor_remoto() já checa isso de novo, sem custo extra
+        subprocess.Popen(
+            [str(SERVIDOR_REMOTO_PYTHON), "-m", "uvicorn", "app:app",
+             "--host", "0.0.0.0", "--port", str(SERVIDOR_REMOTO_PORTA),
+             "--ssl-certfile", str(SERVIDOR_REMOTO_CERT), "--ssl-keyfile", str(SERVIDOR_REMOTO_CHAVE)],
+            cwd=str(SOFOS_DIR),
+        )
+        subiu = False
+        for _ in range(20):
+            time.sleep(1)
+            if _servidor_remoto_no_ar():
+                subiu = True
+                break
+        if not subiu:
+            return "Fechei o servidor, mas ele não subiu de novo a tempo — confere o terminal."
+
+    return variar(
+        f"Reiniciei o servidor remoto — acessa em {SERVIDOR_REMOTO_URL}.",
+        f"Servidor reiniciado — {SERVIDOR_REMOTO_URL}.",
+        f"Pronto, servidor reiniciado — {SERVIDOR_REMOTO_URL}.",
+    )
 
 
 IDENTITY_PROMPT_WIDGET = (
@@ -541,14 +605,18 @@ class _PonteJS:
     def fechar(self):
         return self._janela.fechar()
 
+    def reiniciar_servidor(self):
+        return self._janela.reiniciar_servidor()
+
 
 class JanelaFlutuante:
     """Dona de toda a lógica do Sofos. Ver _PonteJS logo acima — é ela,
     não esta classe, que vira js_api do pywebview. Os métodos SEM "_" na
     frente aqui (enviar_texto, iniciar_voz, ver_tela, limpar, fechar,
-    pronto) são a superfície espelhada pela ponte, chamada pelo
-    JavaScript de static/widget/main.js via pywebview.api.<nome>; o
-    resto é implementação interna, igual sempre foi."""
+    reiniciar_servidor, pronto) são a superfície espelhada pela ponte,
+    chamada pelo JavaScript de static/widget/main.js via
+    pywebview.api.<nome>; o resto é implementação interna, igual sempre
+    foi."""
 
     def __init__(self):
         self.window = None
@@ -661,6 +729,12 @@ class JanelaFlutuante:
     def fechar(self):
         if self.window:
             self.window.destroy()
+
+    def reiniciar_servidor(self):
+        """Botão do quick-row (qa-servidor) — mesma ação de dizer
+        "reinicia o servidor" por voz/chat, só que sem precisar digitar
+        nada (ver reiniciar_servidor_remoto())."""
+        threading.Thread(target=self._executar_reiniciar_servidor_remoto, daemon=True).start()
 
     # ── Orquestrador principal ─────────────────────────────
 
@@ -780,6 +854,9 @@ class JanelaFlutuante:
         if _eh_pergunta_status_servidor_remoto(texto):
             threading.Thread(target=self._executar_status_servidor_remoto, daemon=True).start()
             return
+        if _eh_pedido_de_reiniciar_servidor_remoto(texto):
+            threading.Thread(target=self._executar_reiniciar_servidor_remoto, daemon=True).start()
+            return
         if _eh_pedido_de_fechar_servidor_remoto(texto):
             threading.Thread(target=self._executar_fechar_servidor_remoto, daemon=True).start()
             return
@@ -825,6 +902,54 @@ class JanelaFlutuante:
         # disse "nenhum lembrete registrado" com um lembrete já marcado).
         if eh_pedido_de_listar_lembretes(texto):
             threading.Thread(target=self._executar_listar_lembretes, daemon=True).start()
+            return
+
+        # ── Caso 2d-quater: Registrar gasto no Nexo ("gastei 50 no
+        # mercado") ── Checa ANTES do resumo financeiro (Caso 2d-quinquies
+        # logo abaixo) porque "gastei" também bate no gatilho de "quanto"
+        # de uma pergunta, mas aqui é o verbo no passado com valor — ação
+        # de escrita, não consulta.
+        if eh_pedido_de_registrar_gasto(texto):
+            threading.Thread(
+                target=self._executar_registrar_gasto,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 2d-quinquies: Resumo financeiro do Nexo ("quanto gastei
+        # esse mês", "saldo do vr") ── Direto do Firestore, sem passar
+        # pelo Ollama pelo mesmo motivo dos lembretes: dinheiro é dado
+        # sério demais pra deixar o modelo chutar valor.
+        if eh_pedido_de_resumo_financeiro(texto):
+            threading.Thread(
+                target=self._executar_resumo_financeiro,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 2d-sexies: Doomsday/MCU (último assistido, próximo,
+        # quantos faltam, marcar como assistido) ── Direto do Firestore do
+        # app, mesma lógica de lembretes/finanças: sem isso o Ollama
+        # inventaria um título qualquer sem saber o que foi assistido de
+        # verdade. "Marcar" checado ANTES de "próximo" e "último" porque
+        # "acabei de assistir X" também tem a palavra "assisti".
+        if eh_pedido_de_marcar_assistido(texto):
+            threading.Thread(
+                target=self._executar_marcar_assistido,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+        if eh_pedido_de_ultimo_assistido(texto):
+            threading.Thread(target=self._executar_ultimo_assistido, daemon=True).start()
+            return
+        if eh_pedido_de_proximo_assistir(texto):
+            threading.Thread(target=self._executar_proximo_assistir, daemon=True).start()
+            return
+        if eh_pedido_de_quantos_faltam(texto):
+            threading.Thread(target=self._executar_quantos_faltam, daemon=True).start()
             return
 
         # ── Caso 2e: Pergunta sobre downloads passados ─────
@@ -1009,6 +1134,9 @@ class JanelaFlutuante:
         if _eh_pergunta_status_servidor_remoto(texto):
             self._executar_status_servidor_remoto()
             return
+        if _eh_pedido_de_reiniciar_servidor_remoto(texto):
+            self._executar_reiniciar_servidor_remoto()
+            return
         if _eh_pedido_de_fechar_servidor_remoto(texto):
             self._executar_fechar_servidor_remoto()
             return
@@ -1030,6 +1158,27 @@ class JanelaFlutuante:
 
         if eh_pedido_de_listar_lembretes(texto):
             self._executar_listar_lembretes()
+            return
+
+        if eh_pedido_de_registrar_gasto(texto):
+            self._executar_registrar_gasto(texto)
+            return
+
+        if eh_pedido_de_resumo_financeiro(texto):
+            self._executar_resumo_financeiro(texto)
+            return
+
+        if eh_pedido_de_marcar_assistido(texto):
+            self._executar_marcar_assistido(texto)
+            return
+        if eh_pedido_de_ultimo_assistido(texto):
+            self._executar_ultimo_assistido()
+            return
+        if eh_pedido_de_proximo_assistir(texto):
+            self._executar_proximo_assistir()
+            return
+        if eh_pedido_de_quantos_faltam(texto):
+            self._executar_quantos_faltam()
             return
 
         if eh_pergunta_sobre_downloads(texto):
@@ -1338,6 +1487,24 @@ class JanelaFlutuante:
         finally:
             self._habilitar_botoes()
 
+    def _executar_reiniciar_servidor_remoto(self):
+        """Um comando só ("reinicia o servidor") em vez de precisar pedir
+        fechar e depois abrir separado — ver reiniciar_servidor_remoto()."""
+        self._atualizar_status("Reiniciando servidor remoto...")
+        self._desabilitar_botoes()
+        try:
+            resultado = reiniciar_servidor_remoto()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao reiniciar servidor: {e}\n\n")
+            self._atualizar_status("Erro ao reiniciar servidor.")
+        finally:
+            self._habilitar_botoes()
+
     def _executar_status_servidor_remoto(self):
         self._atualizar_status("Checando servidor remoto...")
         self._desabilitar_botoes()
@@ -1456,6 +1623,107 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao listar lembretes: {e}\n\n")
             self._atualizar_status("Erro ao listar lembretes.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_registrar_gasto(self, texto: str):
+        """Registra um gasto direto no Firestore do Nexo (ver financas.py)
+        — determinístico (regex de valor/categoria/forma de pagamento),
+        sem passar pelo Ollama pelo mesmo motivo de lembretes/downloads."""
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_registrar_gasto(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao registrar gasto: {e}\n\n")
+            self._atualizar_status("Erro ao registrar gasto.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_resumo_financeiro(self, texto: str):
+        """Consulta de saldo/gasto do Nexo (ver financas.py) — direto do
+        Firestore, sem Ollama."""
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_resumo_financeiro(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar finanças: {e}\n\n")
+            self._atualizar_status("Erro ao consultar finanças.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_ultimo_assistido(self):
+        """Último filme/série assistido no Doomsday (ver vingadores.py)."""
+        self._desabilitar_botoes()
+        try:
+            resultado = ultimo_assistido()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar Doomsday: {e}\n\n")
+            self._atualizar_status("Erro ao consultar Doomsday.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_proximo_assistir(self):
+        self._desabilitar_botoes()
+        try:
+            resultado = proximo_a_assistir()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar Doomsday: {e}\n\n")
+            self._atualizar_status("Erro ao consultar Doomsday.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_quantos_faltam(self):
+        self._desabilitar_botoes()
+        try:
+            resultado = quantos_faltam()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar Doomsday: {e}\n\n")
+            self._atualizar_status("Erro ao consultar Doomsday.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_marcar_assistido(self, texto: str):
+        self._desabilitar_botoes()
+        try:
+            titulo = extrair_titulo_para_marcar(texto)
+            numero_ep = extrair_numero_episodio(texto)
+            if numero_ep is not None:
+                resultado = marcar_episodio_assistido(titulo, numero_ep)
+            else:
+                resultado = marcar_assistido(titulo)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao marcar como assistido: {e}\n\n")
+            self._atualizar_status("Erro ao marcar como assistido.")
         finally:
             self._habilitar_botoes()
 
@@ -1647,13 +1915,20 @@ class JanelaFlutuante:
         LEMBRETE_POLL_INTERVAL segundos, confere se algum lembrete venceu e
         dispara o toast do Windows pra cada um (ver
         lembretes.lembretes_checar_e_notificar — quem risca do banco pra
-        não notificar de novo é ela, aqui só chama)."""
+        não notificar de novo é ela, aqui só chama). Também confere contas
+        fixas do Nexo perto de vencer (financas.py) e cria lembrete comum
+        pra cada uma — try/except separado pra um Firestore fora do ar não
+        travar a checagem normal de lembretes."""
         while True:
             time.sleep(LEMBRETE_POLL_INTERVAL)
             try:
                 lembretes_checar_e_notificar()
             except Exception as e:
                 self._print_console(f"[lembretes] erro ao checar: {e}")
+            try:
+                sincronizar_lembretes_contas_fixas()
+            except Exception as e:
+                self._print_console(f"[financas] erro ao checar contas fixas: {e}")
 
     def _print_console(self, texto: str):
         """Espelha no console (PowerShell) o que aparece na janela — antes

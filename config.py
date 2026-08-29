@@ -94,3 +94,8 @@ VAPID_CLAIMS_EMAIL = os.getenv("VAPID_CLAIMS_EMAIL", "")
 # só vale pro push — o toast do desktop e o banner do /mobile continuam
 # batendo exatamente no horário do lembrete).
 LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS = int(os.getenv("SOFOS_LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS", "60"))
+
+# Integração com o Nexo (app de finanças pessoais, financas.py) — conta
+# Google usada pra logar lá, usada só pra achar o UID no Firestore via
+# Firebase Admin (a chave de serviço em si fica em secrets/, fora do git).
+NEXO_GOOGLE_EMAIL = os.getenv("NEXO_GOOGLE_EMAIL", "")

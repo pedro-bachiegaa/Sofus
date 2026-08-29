@@ -38,3 +38,6 @@ pywebview               # janela nativa (WebView2) que renderiza static/widget/ 
 # ── Lembretes ──────────────────────────────────────────────
 winotify                # toast nativo do Windows (lembretes.py)
 pywebpush               # Web Push VAPID pro celular, mesmo com o app fechado (push.py)
+
+# ── Integração com o Nexo (finanças pessoais) ──────────────
+firebase-admin          # lê/grava direto no Firestore do app Nexo (financas.py)
