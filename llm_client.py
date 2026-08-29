@@ -11,6 +11,12 @@ from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from correio import ENVIAR_ARQUIVO_EMAIL_TOOL, enviar_arquivo_email
 from db import get_all_messages, save_message
 from downloads import eh_pedido_de_download, resolver_download
+from financas import (
+    eh_pedido_de_registrar_gasto,
+    eh_pedido_de_resumo_financeiro,
+    resolver_registrar_gasto,
+    resolver_resumo_financeiro,
+)
 from galeria import eh_pedido_de_galeria, resolver_galeria
 from historico import resolver_pergunta_downloads
 from jogos import ABRIR_JOGO_EPIC_TOOL, ABRIR_JOGO_STEAM_TOOL, abrir_jogo_epic, abrir_jogo_steam
@@ -29,6 +35,12 @@ from files import (
     run_script,
 )
 from knowledge import buscar_conhecimento_relevante, ensinar_conhecimento, extrair_ensinamento
+from lembretes import (
+    eh_pedido_de_lembrete,
+    eh_pedido_de_listar_lembretes,
+    resolver_lembrete,
+    resolver_listar_lembretes,
+)
 from memory import get_memory_block
 from tarefas import (
     OPEN_SALA_FUTURO_TOOL,
@@ -46,6 +58,19 @@ from transporte import (
     eh_pedido_de_estacao_casa,
     resolver_pedido_de_estacao_casa,
     resolver_pedido_de_rota,
+)
+from vingadores import (
+    eh_pedido_de_marcar_assistido,
+    eh_pedido_de_proximo_assistir,
+    eh_pedido_de_quantos_faltam,
+    eh_pedido_de_ultimo_assistido,
+    extrair_numero_episodio,
+    extrair_titulo_para_marcar,
+    marcar_assistido,
+    marcar_episodio_assistido,
+    proximo_a_assistir,
+    quantos_faltam,
+    ultimo_assistido,
 )
 
 client = ollama.Client(host=OLLAMA_HOST)
@@ -437,6 +462,77 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         full_reply_parts.append(resposta_downloads)
         yield ("text", resposta_downloads)
         save_message("assistant", resposta_downloads)
+        return
+
+    # Lembretes, finanças (Nexo) e Doomsday (MCU) — mesmos detectores/
+    # resolvers determinísticos do widget.py (lembretes.py/financas.py/
+    # vingadores.py), replicados aqui porque essa função é o caminho
+    # separado que atende o /api/chat do celular. Sem isso, um pedido
+    # feito pelo mobile caía direto no Ollama, que INVENTAVA ter marcado
+    # um episódio/criado um lembrete/registrado um gasto sem fazer nada de
+    # verdade (visto ao vivo: "Marca o episódio 11..." pelo celular
+    # respondeu que tinha marcado "no Sala do Futuro", um recurso nem
+    # relacionado, e nada foi gravado).
+    if eh_pedido_de_lembrete(user_message):
+        resposta_lembrete = resolver_lembrete(user_message)
+        full_reply_parts.append(resposta_lembrete)
+        yield ("text", resposta_lembrete)
+        save_message("assistant", resposta_lembrete)
+        return
+
+    if eh_pedido_de_listar_lembretes(user_message):
+        resposta_listar_lembretes = resolver_listar_lembretes()
+        full_reply_parts.append(resposta_listar_lembretes)
+        yield ("text", resposta_listar_lembretes)
+        save_message("assistant", resposta_listar_lembretes)
+        return
+
+    if eh_pedido_de_registrar_gasto(user_message):
+        resposta_gasto = resolver_registrar_gasto(user_message)
+        full_reply_parts.append(resposta_gasto)
+        yield ("text", resposta_gasto)
+        save_message("assistant", resposta_gasto)
+        return
+
+    if eh_pedido_de_resumo_financeiro(user_message):
+        resposta_financeiro = resolver_resumo_financeiro(user_message)
+        full_reply_parts.append(resposta_financeiro)
+        yield ("text", resposta_financeiro)
+        save_message("assistant", resposta_financeiro)
+        return
+
+    if eh_pedido_de_marcar_assistido(user_message):
+        titulo_mcu = extrair_titulo_para_marcar(user_message)
+        numero_ep_mcu = extrair_numero_episodio(user_message)
+        resposta_mcu = (
+            marcar_episodio_assistido(titulo_mcu, numero_ep_mcu)
+            if numero_ep_mcu is not None
+            else marcar_assistido(titulo_mcu)
+        )
+        full_reply_parts.append(resposta_mcu)
+        yield ("text", resposta_mcu)
+        save_message("assistant", resposta_mcu)
+        return
+
+    if eh_pedido_de_ultimo_assistido(user_message):
+        resposta_mcu = ultimo_assistido()
+        full_reply_parts.append(resposta_mcu)
+        yield ("text", resposta_mcu)
+        save_message("assistant", resposta_mcu)
+        return
+
+    if eh_pedido_de_proximo_assistir(user_message):
+        resposta_mcu = proximo_a_assistir()
+        full_reply_parts.append(resposta_mcu)
+        yield ("text", resposta_mcu)
+        save_message("assistant", resposta_mcu)
+        return
+
+    if eh_pedido_de_quantos_faltam(user_message):
+        resposta_mcu = quantos_faltam()
+        full_reply_parts.append(resposta_mcu)
+        yield ("text", resposta_mcu)
+        save_message("assistant", resposta_mcu)
         return
 
     # Pergunta analítica sobre os próprios dados do Sofos ("quantas

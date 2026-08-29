@@ -210,7 +210,10 @@ def marcar_episodio_assistido(busca: str, numero_ep: int) -> str:
     if item is None:
         return f"Não encontrei nenhuma série parecida com '{busca}'."
     episodios = item.get("episodes") or []
-    if item.get("type") != "series" or not episodios:
+    # não trava em type=='series' — minisséries animadas (ex: Olhos de
+    # Wakanda) vêm com type:'animated' mas têm episódios do mesmo jeito; o
+    # que importa é ter a lista de episódios, não o rótulo do tipo.
+    if not episodios:
         return f"{item['title']} não tem episódios pra marcar individualmente."
     if not any(e["n"] == numero_ep for e in episodios):
         return f"{item['title']} só tem {len(episodios)} episódios — não achei o episódio {numero_ep}."
