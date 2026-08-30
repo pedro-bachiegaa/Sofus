@@ -41,28 +41,14 @@ from dotenv import load_dotenv
 import vision
 import clique
 import agente
+import permissions
+import tools_registry
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from banco import eh_pergunta_sobre_dados, resolver_pergunta_dados
-from correio import ENVIAR_ARQUIVO_EMAIL_TOOL, enviar_arquivo_email
 from db import get_all_messages, init_db
 from downloads import eh_pedido_de_download, resolver_download
 from galeria import eh_pedido_de_galeria, resolver_galeria
 from historico import eh_pergunta_sobre_downloads, resolver_pergunta_downloads
-from jogos import ABRIR_JOGO_EPIC_TOOL, ABRIR_JOGO_STEAM_TOOL, abrir_jogo_epic, abrir_jogo_steam
-from files import (
-    BUSCAR_ARQUIVO_TOOL,
-    LIST_FILES_TOOL,
-    OPEN_PATH_TOOL,
-    OPEN_URL_TOOL,
-    READ_FILE_TOOL,
-    RUN_SCRIPT_TOOL,
-    buscar_arquivo,
-    list_files,
-    open_path,
-    open_url,
-    read_file,
-    run_script,
-)
 from financas import (
     eh_pedido_de_registrar_gasto,
     eh_pedido_de_resumo_financeiro,
@@ -95,6 +81,13 @@ from vingadores import (
     ultimo_assistido,
 )
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
+from tasks import (
+    checar_tasks_e_executar,
+    eh_pedido_de_criar_task,
+    eh_pedido_de_listar_tasks,
+    resolver_criar_task,
+    resolver_listar_tasks,
+)
 from tarefas_pessoais import (
     eh_pedido_de_adicionar_tarefa,
     eh_pedido_de_concluir_tarefa,
@@ -111,7 +104,6 @@ from lembretes import (
     resolver_listar_lembretes,
 )
 from tarefas import (
-    OPEN_SALA_FUTURO_TOOL,
     SALA_FUTURO_PATTERN,
     bloco_aprendizados,
     bloco_data_hora,
@@ -122,7 +114,6 @@ from tarefas import (
     extrair_aprendizado,
     extrair_criacao_login,
     ler_login,
-    open_sala_futuro,
     resolver_sala_futuro,
     variar,
 )
@@ -464,23 +455,6 @@ IDENTITY_PROMPT_WIDGET = (
     "resposta, diga que não sabe em vez de inventar algo plausível."
 )
 
-TASK_TOOLS = [
-    LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL,
-    OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL, BUSCAR_ARQUIVO_TOOL,
-    ENVIAR_ARQUIVO_EMAIL_TOOL, ABRIR_JOGO_STEAM_TOOL, ABRIR_JOGO_EPIC_TOOL,
-]
-TASK_TOOLS_BY_NAME = {
-    "list_files": list_files,
-    "read_file": read_file,
-    "open_path": open_path,
-    "run_script": run_script,
-    "open_url": open_url,
-    "open_sala_futuro": open_sala_futuro,
-    "buscar_arquivo": buscar_arquivo,
-    "enviar_arquivo_email": enviar_arquivo_email,
-    "abrir_jogo_steam": abrir_jogo_steam,
-    "abrir_jogo_epic": abrir_jogo_epic,
-}
 MAX_TASK_ITERATIONS = 3
 
 TAREFA_SYSTEM = """Você é Sofos. Pedro pediu algo envolvendo arquivos, pastas,
@@ -523,7 +497,7 @@ def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[st
         resposta = cliente.chat(
             model=MODELO_TAREFAS,
             messages=mensagens,
-            tools=TASK_TOOLS,
+            tools=tools_registry.SCHEMAS,
             stream=False,
             keep_alive="30m",
             options={"num_thread": 12},
@@ -539,8 +513,9 @@ def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[st
             nome = chamada.function.name
             args = chamada.function.arguments
             status_cb(f"Executando {nome}...")
-            handler = TASK_TOOLS_BY_NAME.get(nome)
-            resultado = handler(**args) if handler else f"Ferramenta desconhecida: {nome}"
+            # tools_registry decide sozinho se a ferramenta passa pelo
+            # Permission Manager antes de rodar (ver tools_registry.py).
+            resultado = tools_registry.executar_ferramenta(nome, args)
             resultados.append(f"{nome}({args}):\n{resultado}")
             mensagens.append({"role": "tool", "tool_name": nome, "content": resultado})
             # list_files/buscar_arquivo são passos de DESCOBERTA — o
@@ -813,9 +788,10 @@ class JanelaFlutuante:
             return
 
         # Só grava como "último comando" fora de uma confirmação pendente
-        # (sim/não pra código ou commit) — senão "de novo" repetiria um
-        # "sim" isolado, sem sentido nenhum já sem a confirmação por trás.
-        if not (self._codigo_pendente or self._commit_pendente):
+        # (sim/não pra código, commit ou ação do Permission Manager) —
+        # senão "de novo" repetiria um "sim" isolado, sem sentido nenhum
+        # já sem a confirmação por trás.
+        if not (self._codigo_pendente or self._commit_pendente or permissions.tem_pendente()):
             self._ultimo_comando = texto
 
         # ── Caso 1: Confirmação de código pendente ─────────
@@ -847,6 +823,19 @@ class JanelaFlutuante:
             if texto_lower in ["não", "nao", "n", "no", "cancela", "cancelar"]:
                 self._commit_pendente = None
                 self._mostrar("aviso", "Sofos: Ok, não comitei.\n\n")
+                self._atualizar_status("Pronto.")
+                return
+
+        # ── Caso 1c: Confirmação de ação pendente (Permission Manager) ──
+        if permissions.tem_pendente():
+            texto_lower = texto.lower().strip()
+
+            if texto_lower in ["sim", "s", "yes", "y", "confirma", "ok"]:
+                threading.Thread(target=self._confirmar_acao_pendente, daemon=True).start()
+                return
+
+            if texto_lower in ["não", "nao", "n", "no", "cancela", "cancelar"]:
+                self._mostrar("aviso", f"Sofos: {permissions.cancelar_pendente()}\n\n")
                 self._atualizar_status("Pronto.")
                 return
 
@@ -1007,6 +996,22 @@ class JanelaFlutuante:
             return
         if eh_pedido_de_agenda_hoje(texto):
             threading.Thread(target=self._executar_agenda_hoje, daemon=True).start()
+            return
+
+        # ── Caso 2d-septies-b: Task Manager (tasks.py) — tarefa COM prazo/
+        # recorrência, checado ANTES de tarefas_pessoais logo abaixo:
+        # "adiciona uma tarefa de X amanhã às 19h" bate no verbo+substantivo
+        # das duas, mas só aqui o prazo é entendido — checando tarefas_
+        # pessoais primeiro, a data seria descartada silenciosamente.
+        if eh_pedido_de_criar_task(texto):
+            threading.Thread(
+                target=self._executar_criar_task,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+        if eh_pedido_de_listar_tasks(texto):
+            threading.Thread(target=self._executar_listar_tasks, daemon=True).start()
             return
 
         # ── Caso 2d-octies: Lista de tarefas sem prazo (tarefas_pessoais.py)
@@ -1184,9 +1189,10 @@ class JanelaFlutuante:
             return
 
         # Só grava como "último comando" fora de uma confirmação pendente
-        # (sim/não pro commit) — senão "de novo" repetiria um "sim"
-        # isolado, sem sentido nenhum já sem a confirmação por trás.
-        if not self._commit_pendente:
+        # (sim/não pro commit ou pra ação do Permission Manager) — senão
+        # "de novo" repetiria um "sim" isolado, sem sentido nenhum já sem
+        # a confirmação por trás.
+        if not (self._commit_pendente or permissions.tem_pendente()):
             self._ultimo_comando = texto
 
         if self._commit_pendente:
@@ -1197,6 +1203,16 @@ class JanelaFlutuante:
             if texto_lower in ["não", "nao", "n", "no", "cancela", "cancelar"]:
                 self._commit_pendente = None
                 self._mostrar("aviso", "Sofos: Ok, não comitei.\n\n")
+                self._atualizar_status("Pronto.")
+                return
+
+        if permissions.tem_pendente():
+            texto_lower = texto.lower().strip()
+            if texto_lower in ["sim", "s", "yes", "y", "confirma", "ok"]:
+                self._confirmar_acao_pendente()
+                return
+            if texto_lower in ["não", "nao", "n", "no", "cancela", "cancelar"]:
+                self._mostrar("aviso", f"Sofos: {permissions.cancelar_pendente()}\n\n")
                 self._atualizar_status("Pronto.")
                 return
 
@@ -1272,6 +1288,13 @@ class JanelaFlutuante:
             return
         if eh_pedido_de_agenda_hoje(texto):
             self._executar_agenda_hoje()
+            return
+
+        if eh_pedido_de_criar_task(texto):
+            self._executar_criar_task(texto)
+            return
+        if eh_pedido_de_listar_tasks(texto):
+            self._executar_listar_tasks()
             return
 
         if eh_pedido_de_adicionar_tarefa(texto):
@@ -1666,6 +1689,14 @@ class JanelaFlutuante:
                 self._mostrar("aviso", f"Sofos: {aviso}\n\n")
                 self._atualizar_status("Pronto.")
 
+        except permissions.PrecisaConfirmacao as exc:
+            # Confirmation UX determinístico: mostra a mensagem exata que
+            # ficou pendente no Permission Manager, sem passar por
+            # nenhuma narração — o "sim"/"não" da próxima mensagem
+            # confirma ESSA ação específica (ver Caso 1c em
+            # _processar_texto/_processar_texto_interno).
+            self._mostrar("aviso", f"Sofos: {exc.mensagem}\n\n")
+            self._atualizar_status("Aguardando confirmação...")
         except Exception as e:
             self._mostrar("erro", f"Erro na tarefa: {e}\n\n")
             self._atualizar_status("Erro ao executar tarefa.")
@@ -1923,6 +1954,36 @@ class JanelaFlutuante:
         finally:
             self._habilitar_botoes()
 
+    def _executar_criar_task(self, texto: str):
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_criar_task(texto, source="widget")
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao criar tarefa: {e}\n\n")
+            self._atualizar_status("Erro ao criar tarefa.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_listar_tasks(self):
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_listar_tasks()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao listar tarefas agendadas: {e}\n\n")
+            self._atualizar_status("Erro ao listar tarefas agendadas.")
+        finally:
+            self._habilitar_botoes()
+
     def _executar_marcar_assistido(self, texto: str):
         self._desabilitar_botoes()
         try:
@@ -2099,6 +2160,14 @@ class JanelaFlutuante:
             self._arquivo_pendente = None
             self._habilitar_botoes()
 
+    def _confirmar_acao_pendente(self):
+        """Roda a ação que estava esperando 'sim' do Permission Manager
+        (ver permissions.py) — ex: mandar um e-mail que o modelo pediu."""
+        self._atualizar_status("Executando...")
+        resultado = permissions.confirmar_pendente()
+        self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+        self._atualizar_status("Pronto.")
+
     # ── Utilitários ────────────────────────────────────────
 
     def _observar_chat_mobile(self):
@@ -2134,8 +2203,12 @@ class JanelaFlutuante:
         não notificar de novo é ela, aqui só chama). Também confere contas
         fixas do Nexo perto de vencer (financas.py) e compromissos da
         agenda entrando na janela de antecedência (agenda.py), criando um
-        lembrete comum pra cada um — cada checagem no seu próprio
-        try/except, um Firestore/Calendar fora do ar não trava as outras."""
+        lembrete comum pra cada um. Também é o "relógio" único do Task
+        Manager (tasks.py) — dispara toda tarefa agendada vencida (mesmo
+        processo do servidor mobile só lê/escreve tarefas via SQLite, não
+        roda scheduler próprio, pra não disparar a mesma tarefa duas
+        vezes). Cada checagem no seu próprio try/except, um Firestore/
+        Calendar fora do ar não trava as outras."""
         while True:
             time.sleep(LEMBRETE_POLL_INTERVAL)
             try:
@@ -2150,6 +2223,10 @@ class JanelaFlutuante:
                 sincronizar_lembretes_agenda()
             except Exception as e:
                 self._print_console(f"[agenda] erro ao checar compromissos: {e}")
+            try:
+                checar_tasks_e_executar()
+            except Exception as e:
+                self._print_console(f"[tasks] erro ao checar tarefas agendadas: {e}")
 
     def _print_console(self, texto: str):
         """Espelha no console (PowerShell) o que aparece na janela — antes

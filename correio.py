@@ -42,9 +42,11 @@ ENVIAR_ARQUIVO_EMAIL_TOOL = {
                 "path": {
                     "type": "string",
                     "description": (
-                        "Caminho relativo à pasta OneDrive do arquivo a "
-                        "enviar (ex: 'Documentos/relatorio.pdf'), ou só o "
-                        "nome do arquivo se não souber a pasta exata."
+                        "Caminho EXATO devolvido por buscar_arquivo, ou o "
+                        "nome exato do arquivo como o usuário escreveu — "
+                        "NUNCA invente um caminho ou nome de arquivo que "
+                        "você não viu em nenhum resultado de ferramenta ou "
+                        "na mensagem do usuário."
                     ),
                 }
             },

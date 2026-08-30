@@ -405,3 +405,261 @@ def concluir_tarefa(tarefa_id: int) -> None:
     conn.execute("UPDATE tarefas_pessoais SET concluida = 1 WHERE id = ?", (tarefa_id,))
     conn.commit()
     conn.close()
+
+
+# ── Permission Manager (permissions.py) ──────────────────────────────────
+# `permissoes_overrides` guarda só as ações que o Pedro mexeu manualmente
+# (liberar_acao/bloquear_acao/resetar_acao) — a maioria das ações usa o
+# nível padrão da taxonomia em permissions.py e nunca aparece aqui.
+# `permissoes_log` é o histórico de toda decisão tomada (permitido/precisa
+# confirmação/negado), pra auditoria — nunca apaga sozinho.
+
+def init_permissoes_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS permissoes_overrides (
+            acao TEXT PRIMARY KEY,
+            nivel TEXT NOT NULL,
+            atualizado_em TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS permissoes_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            acao TEXT NOT NULL,
+            decisao TEXT NOT NULL,
+            detalhe TEXT NOT NULL DEFAULT '',
+            quando TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def obter_override_permissao(acao: str) -> str | None:
+    init_permissoes_db()
+    conn = get_connection()
+    row = conn.execute("SELECT nivel FROM permissoes_overrides WHERE acao = ?", (acao,)).fetchone()
+    conn.close()
+    return row["nivel"] if row else None
+
+
+def definir_override_permissao(acao: str, nivel: str) -> None:
+    init_permissoes_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO permissoes_overrides (acao, nivel, atualizado_em) VALUES (?, ?, ?) "
+        "ON CONFLICT(acao) DO UPDATE SET nivel = excluded.nivel, atualizado_em = excluded.atualizado_em",
+        (acao, nivel, _now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def remover_override_permissao(acao: str) -> None:
+    conn = get_connection()
+    conn.execute("DELETE FROM permissoes_overrides WHERE acao = ?", (acao,))
+    conn.commit()
+    conn.close()
+
+
+def listar_overrides_permissao() -> list[dict]:
+    init_permissoes_db()
+    conn = get_connection()
+    rows = conn.execute("SELECT acao, nivel, atualizado_em FROM permissoes_overrides ORDER BY acao ASC").fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def registrar_log_permissao(acao: str, decisao: str, detalhe: str = "") -> None:
+    init_permissoes_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO permissoes_log (acao, decisao, detalhe, quando) VALUES (?, ?, ?, ?)",
+        (acao, decisao, detalhe, _now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def listar_log_permissoes(limite: int = 50) -> list[dict]:
+    init_permissoes_db()
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT acao, decisao, detalhe, quando FROM permissoes_log ORDER BY id DESC LIMIT ?",
+        (limite,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+# ── Task Manager (tasks.py) — Task Store ─────────────────────────────────
+# Diferente de `lembretes` (aviso simples com horário) e `tarefas_pessoais`
+# (lista sem prazo): aqui é tarefa COM prazo, com recorrência de verdade e
+# um campo `actions` já pensado pro futuro (hoje só "notification" roda de
+# verdade — ver tasks.py). `due_at` é sempre a PRÓXIMA execução (pra
+# recorrente, é reescrito a cada disparo); `recurrence` é o padrão fixo
+# (JSON) que gera o próximo `due_at`, nunca muda depois de criada.
+#
+# status: pending (nunca disparou) → running (disparando agora) →
+#   completed (tarefa única, terminou) OU scheduled (recorrente, voltou a
+#   esperar a próxima ocorrência) OU failed (deu erro) — cancelled a
+#   qualquer momento antes de completed/failed.
+
+def init_tasks_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            priority TEXT NOT NULL DEFAULT 'normal',
+            created_at TEXT NOT NULL,
+            due_at TEXT NOT NULL,
+            recurrence TEXT,
+            next_run TEXT,
+            completed_at TEXT,
+            last_error TEXT,
+            source TEXT NOT NULL DEFAULT 'chat',
+            actions TEXT NOT NULL DEFAULT '["notification"]'
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def criar_task(
+    title: str,
+    due_at: str,
+    description: str = "",
+    recurrence: str | None = None,
+    priority: str = "normal",
+    source: str = "chat",
+    actions: str = '["notification"]',
+) -> int:
+    init_tasks_db()
+    conn = get_connection()
+    cursor = conn.execute(
+        "INSERT INTO tasks (title, description, status, priority, created_at, due_at, recurrence, source, actions) "
+        "VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+        (title, description, priority, _now(), due_at, recurrence, source, actions),
+    )
+    conn.commit()
+    novo_id = cursor.lastrowid
+    conn.close()
+    return novo_id
+
+
+def obter_task(task_id: int) -> dict | None:
+    init_tasks_db()
+    conn = get_connection()
+    row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def listar_tasks(status: str | None = None, limite: int = 100) -> list[dict]:
+    init_tasks_db()
+    conn = get_connection()
+    if status:
+        rows = conn.execute(
+            "SELECT * FROM tasks WHERE status = ? ORDER BY due_at ASC LIMIT ?", (status, limite)
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM tasks ORDER BY due_at ASC LIMIT ?", (limite,)).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def listar_tasks_ativas(limite: int = 50) -> list[dict]:
+    """pending ou scheduled — o que ainda vai disparar, únicas ou
+    recorrentes, ordenado pela próxima execução."""
+    init_tasks_db()
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT * FROM tasks WHERE status IN ('pending', 'scheduled') ORDER BY due_at ASC LIMIT ?",
+        (limite,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def tasks_vencidas(agora_iso: str) -> list[dict]:
+    """pending/scheduled cujo due_at já passou — é isso que o scheduler
+    (tasks.checar_tasks_e_executar) dispara a cada checagem."""
+    init_tasks_db()
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT * FROM tasks WHERE status IN ('pending', 'scheduled') AND due_at <= ? ORDER BY due_at ASC",
+        (agora_iso,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def marcar_task_executando(task_id: int) -> None:
+    conn = get_connection()
+    conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+    conn.commit()
+    conn.close()
+
+
+def marcar_task_concluida(task_id: int, completed_at_iso: str) -> None:
+    conn = get_connection()
+    conn.execute(
+        "UPDATE tasks SET status = 'completed', completed_at = ?, last_error = NULL WHERE id = ?",
+        (completed_at_iso, task_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def marcar_task_agendada_de_novo(task_id: int, novo_due_at_iso: str) -> None:
+    """Tarefa recorrente que acabou de disparar — volta a esperar,
+    apontando due_at pra próxima ocorrência (recurrence continua o mesmo,
+    é só o padrão fixo; due_at é sempre a próxima data concreta)."""
+    conn = get_connection()
+    conn.execute(
+        "UPDATE tasks SET status = 'scheduled', due_at = ?, next_run = ?, last_error = NULL WHERE id = ?",
+        (novo_due_at_iso, novo_due_at_iso, task_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def marcar_task_falhou(task_id: int, erro: str) -> None:
+    conn = get_connection()
+    conn.execute("UPDATE tasks SET status = 'failed', last_error = ? WHERE id = ?", (erro, task_id))
+    conn.commit()
+    conn.close()
+
+
+def cancelar_task(task_id: int) -> None:
+    conn = get_connection()
+    conn.execute("UPDATE tasks SET status = 'cancelled' WHERE id = ?", (task_id,))
+    conn.commit()
+    conn.close()
+
+
+def atualizar_task(task_id: int, **campos) -> None:
+    """Atualização parcial — só usado pra editar título/prazo/prioridade/
+    descrição de uma tarefa que ainda não rodou (ver tasks.editar_task).
+    Campos desconhecidos são ignorados (proteção simples contra passar uma
+    coluna que não existe por engano)."""
+    colunas_validas = {"title", "description", "due_at", "priority"}
+    campos = {k: v for k, v in campos.items() if k in colunas_validas}
+    if not campos:
+        return
+    init_tasks_db()
+    conn = get_connection()
+    set_clause = ", ".join(f"{coluna} = ?" for coluna in campos)
+    conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", (*campos.values(), task_id))
+    conn.commit()
+    conn.close()

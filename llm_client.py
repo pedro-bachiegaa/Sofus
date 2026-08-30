@@ -5,6 +5,8 @@ from typing import Iterator
 
 import ollama
 
+import permissions
+import tools_registry
 from agenda import (
     eh_pedido_de_agenda_hoje,
     eh_pedido_de_compromisso_em_dia,
@@ -16,7 +18,6 @@ from agenda import (
 from banco import resolver_pergunta_dados
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
-from correio import ENVIAR_ARQUIVO_EMAIL_TOOL, enviar_arquivo_email
 from db import get_all_messages, save_message
 from downloads import eh_pedido_de_download, resolver_download
 from financas import (
@@ -27,21 +28,6 @@ from financas import (
 )
 from galeria import eh_pedido_de_galeria, resolver_galeria
 from historico import resolver_pergunta_downloads
-from jogos import ABRIR_JOGO_EPIC_TOOL, ABRIR_JOGO_STEAM_TOOL, abrir_jogo_epic, abrir_jogo_steam
-from files import (
-    BUSCAR_ARQUIVO_TOOL,
-    LIST_FILES_TOOL,
-    OPEN_PATH_TOOL,
-    OPEN_URL_TOOL,
-    READ_FILE_TOOL,
-    RUN_SCRIPT_TOOL,
-    buscar_arquivo,
-    list_files,
-    open_path,
-    open_url,
-    read_file,
-    run_script,
-)
 from knowledge import buscar_conhecimento_relevante, ensinar_conhecimento, extrair_ensinamento
 from lembretes import (
     eh_pedido_de_lembrete,
@@ -51,7 +37,6 @@ from lembretes import (
 )
 from memory import get_memory_block
 from tarefas import (
-    OPEN_SALA_FUTURO_TOOL,
     bloco_aprendizados,
     bloco_data_hora,
     criar_login,
@@ -59,7 +44,6 @@ from tarefas import (
     eh_pedido_de_tarefa,
     extrair_aprendizado,
     extrair_criacao_login,
-    open_sala_futuro,
     resolver_sala_futuro,
 )
 from transporte import (
@@ -81,6 +65,12 @@ from vingadores import (
     ultimo_assistido,
 )
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
+from tasks import (
+    eh_pedido_de_criar_task,
+    eh_pedido_de_listar_tasks,
+    resolver_criar_task,
+    resolver_listar_tasks,
+)
 from tarefas_pessoais import (
     eh_pedido_de_adicionar_tarefa,
     eh_pedido_de_concluir_tarefa,
@@ -184,23 +174,6 @@ KEEP_ALIVE = "30m"
 # auto-search shortcut: force the real lookup first, then let the model
 # just narrate real results instead of deciding whether to look anything up
 # at all.
-FILE_TOOLS = [
-    LIST_FILES_TOOL, READ_FILE_TOOL, OPEN_PATH_TOOL, RUN_SCRIPT_TOOL,
-    OPEN_URL_TOOL, OPEN_SALA_FUTURO_TOOL, BUSCAR_ARQUIVO_TOOL,
-    ENVIAR_ARQUIVO_EMAIL_TOOL, ABRIR_JOGO_STEAM_TOOL, ABRIR_JOGO_EPIC_TOOL,
-]
-FILE_TOOLS_BY_NAME = {
-    "list_files": list_files,
-    "read_file": read_file,
-    "open_path": open_path,
-    "run_script": run_script,
-    "open_url": open_url,
-    "open_sala_futuro": open_sala_futuro,
-    "buscar_arquivo": buscar_arquivo,
-    "enviar_arquivo_email": enviar_arquivo_email,
-    "abrir_jogo_steam": abrir_jogo_steam,
-    "abrir_jogo_epic": abrir_jogo_epic,
-}
 MAX_FILE_PLANNING_ITERATIONS = 3
 
 FILE_PLANNING_SYSTEM = f"""Você é Sofos. Pedro pediu algo envolvendo arquivos,
@@ -364,7 +337,7 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
             planning_response = client.chat(
                 model=OLLAMA_FILE_PLANNING_MODEL,
                 messages=planning_messages,
-                tools=FILE_TOOLS,
+                tools=tools_registry.SCHEMAS,
                 stream=False,
                 keep_alive=KEEP_ALIVE,
                 options={"num_thread": 12},
@@ -378,12 +351,16 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
             )
             saw_discovery_call = False
             for call in calls:
-                yield ("status", _status_payload(call.function.name, call.function.arguments))
-                handler = FILE_TOOLS_BY_NAME.get(call.function.name)
-                result_text = handler(**call.function.arguments) if handler else f"Ferramenta desconhecida: {call.function.name}"
-                file_results.append(f"{call.function.name}({call.function.arguments}):\n{result_text}")
-                planning_messages.append({"role": "tool", "tool_name": call.function.name, "content": result_text})
-                saw_discovery_call = saw_discovery_call or call.function.name in ("list_files", "buscar_arquivo")
+                nome = call.function.name
+                args = call.function.arguments
+                yield ("status", _status_payload(nome, args))
+                # tools_registry decide sozinho se a ferramenta passa pelo
+                # Permission Manager antes de rodar (ver tools_registry.py) —
+                # mesmo despachante que o widget.py usa.
+                result_text = tools_registry.executar_ferramenta(nome, args)
+                file_results.append(f"{nome}({args}):\n{result_text}")
+                planning_messages.append({"role": "tool", "tool_name": nome, "content": result_text})
+                saw_discovery_call = saw_discovery_call or nome in ("list_files", "buscar_arquivo")
             # Each extra round-trip here is a full CPU generation (real cost
             # on this hardware — seconds to minutes, not free like a
             # streamed chat token). list_files/buscar_arquivo are the only
@@ -406,6 +383,27 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     system_message = _build_system_message(user_message)
 
     full_reply_parts: list[str] = []
+
+    # Confirmação de ação pendente do Permission Manager (ver permissions.py)
+    # — ex: o modelo pediu pra mandar um arquivo por e-mail, ficou esperando
+    # "sim"/"não". Diferente do commit pendente (que só existe no widget.py),
+    # esse estado é seguro de manter aqui: fica só em memória, um pedido por
+    # vez, no processo do servidor mobile — não sobrevive a um restart, e
+    # como é sempre o mesmo Pedro na única sessão, não tem risco de misturar
+    # confirmação de uma pessoa com o pedido de outra.
+    if permissions.tem_pendente():
+        texto_lower = user_message.lower().strip()
+        if texto_lower in ("sim", "s", "yes", "y", "confirma", "ok"):
+            resultado = permissions.confirmar_pendente()
+        elif texto_lower in ("não", "nao", "n", "no", "cancela", "cancelar"):
+            resultado = permissions.cancelar_pendente()
+        else:
+            resultado = None
+        if resultado is not None:
+            full_reply_parts.append(resultado)
+            yield ("text", resultado)
+            save_message("assistant", resultado)
+            return
 
     # "aprende/documenta/anota que X" nunca passa pela escolha do modelo —
     # regex determinística, sem chance dele inventar o fato. Sem fluxo de
@@ -573,6 +571,25 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         save_message("assistant", resposta_agenda)
         return
 
+    # Task Manager (tasks.py) — tarefa COM prazo/recorrência, checado
+    # ANTES de tarefas_pessoais (lista sem prazo): "adiciona uma tarefa de
+    # X amanhã às 19h" bate no verbo+substantivo das duas, mas só aqui a
+    # data é entendida — se tarefas_pessoais checasse primeiro, o prazo
+    # seria descartado silenciosamente.
+    if eh_pedido_de_criar_task(user_message):
+        resposta_task = resolver_criar_task(user_message, source="mobile")
+        full_reply_parts.append(resposta_task)
+        yield ("text", resposta_task)
+        save_message("assistant", resposta_task)
+        return
+
+    if eh_pedido_de_listar_tasks(user_message):
+        resposta_task = resolver_listar_tasks()
+        full_reply_parts.append(resposta_task)
+        yield ("text", resposta_task)
+        save_message("assistant", resposta_task)
+        return
+
     if eh_pedido_de_adicionar_tarefa(user_message):
         resposta_tarefa = resolver_adicionar_tarefa(user_message)
         full_reply_parts.append(resposta_tarefa)
@@ -628,6 +645,16 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         # requests left orphaned user messages with no reply at all).
         try:
             file_results = yield from _resolve_file_request(user_message)
+        except permissions.PrecisaConfirmacao as exc:
+            # Confirmation UX determinístico: devolve a mensagem exata que
+            # ficou pendente no Permission Manager, SEM deixar o modelo
+            # narrar por cima (visto ao vivo o modelo ignorar essa
+            # pergunta e inventar outra coisa pro usuário responder) —
+            # mesma ideia do bypass de abrir_jogo_steam/epic logo abaixo.
+            full_reply_parts.append(exc.mensagem)
+            yield ("text", exc.mensagem)
+            save_message("assistant", exc.mensagem)
+            return
         except Exception:
             file_results = None
 
