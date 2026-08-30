@@ -54,19 +54,11 @@
         <p id="dashboard-status"></p>
       </div>
 
-      <div id="push-prompt" class="push-prompt" hidden>
-        <span>Ativar aviso de lembrete no celular?</span>
-        <button type="button" id="push-ativar-button">Ativar</button>
-      </div>
-
-      <div id="lembretes-banner" class="lembretes-banner" hidden>
-        <div id="lembretes-lista"></div>
-      </div>
-
       <div class="tabs">
         <button type="button" id="tab-chat" class="tab-button tab-active">Chat</button>
         <button type="button" id="tab-files" class="tab-button">Arquivos</button>
         <button type="button" id="tab-camera" class="tab-button">Câmera</button>
+        <button type="button" id="tab-lembretes" class="tab-button">Lembretes</button>
       </div>
 
       <div id="chat-view">
@@ -100,6 +92,10 @@
       <div id="camera-view" hidden>
         <p id="camera-status" class="hint"></p>
         <img id="camera-stream" alt="Câmera do quarto" hidden />
+      </div>
+
+      <div id="lembretes-view" hidden>
+        <div id="lembretes-lista"></div>
       </div>
 
       <button id="logout-button" type="button">Encerrar sessão</button>

@@ -1,3 +1,4 @@
+import asyncio
 import os
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from pydantic import BaseModel
 
 from auth import create_session, init_auth_db, require_auth, verify_pin
 from config import OLLAMA_MODEL, TTS_PROVIDER, VAPID_PUBLIC_KEY
+from correio import enviar_arquivo_email
 from db import (
     confirmar_lembrete_mobile,
     count_memories,
@@ -84,6 +86,10 @@ class LoginRequest(BaseModel):
 class RememberRequest(BaseModel):
     content: str
     user_message: str
+
+
+class EmailArquivoRequest(BaseModel):
+    path: str
 
 
 class PushSubscriptionKeys(BaseModel):
@@ -310,6 +316,16 @@ def files_download(path: str, _: None = Depends(require_auth)) -> FileResponse:
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
     return FileResponse(target, filename=target.name)
+
+
+@app.post("/api/files/email")
+async def files_email(request: EmailArquivoRequest, _: None = Depends(require_auth)) -> dict:
+    """Manda um arquivo específico por e-mail direto da aba Arquivos do
+    celular, sem precisar pedir pelo chat — reusa a mesma enviar_arquivo_email
+    (correio.py) que o chat usa. SMTP é bloqueante, por isso o
+    asyncio.to_thread (mesmo motivo do _synthesize_piper em tts.py)."""
+    mensagem = await asyncio.to_thread(enviar_arquivo_email, request.path)
+    return {"mensagem": mensagem}
 
 
 @app.get("/api/webcam/stream")

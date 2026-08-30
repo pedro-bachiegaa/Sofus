@@ -318,34 +318,7 @@ button:disabled {
    ganha destaque âmbar + rótulo; futuro fica num tom neutro, só pra
    confirmar que foi salvo. */
 
-.push-prompt {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.7rem;
-  margin-bottom: 1rem;
-  padding: 0.6rem 0.9rem;
-  background: var(--panel);
-  border: 1px solid var(--panel-border);
-  border-radius: 0.65rem;
-  font-size: 0.85rem;
-  color: var(--text-dim);
-}
-
-.push-prompt button {
-  flex: none;
-  padding: 0.4rem 0.8rem;
-  font-size: 0.8rem;
-  background: linear-gradient(135deg, var(--amber), var(--gold));
-  color: var(--bg);
-  border: none;
-  border-radius: 0.5rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.lembretes-banner {
-  margin-bottom: 1rem;
+#lembretes-lista {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -416,12 +389,12 @@ button:disabled {
 
 .tab-button {
   flex: 1;
-  padding: 0.55rem 0.8rem;
+  padding: 0.55rem 0.4rem;
   background: transparent;
   color: var(--text-dim);
   border: 1px solid var(--line);
   box-shadow: none;
-  font-size: 0.85rem;
+  font-size: 0.78rem;
   font-weight: 600;
 }
 
@@ -515,9 +488,45 @@ button:disabled {
   font-size: 0.78rem;
 }
 
+.file-row-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 0.4rem;
+}
+
+.file-row-wrap .file-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.file-email-button {
+  flex: none;
+  width: 2.6rem;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  font-size: 1.05rem;
+  box-shadow: none;
+}
+
+.file-email-button:hover {
+  transform: none;
+  box-shadow: none;
+  border-color: var(--panel-border);
+}
+
+.file-email-button:disabled {
+  opacity: 0.6;
+}
+
 /* ── Câmera do quarto ──────────────────────────────────────── */
 
 #camera-view {
+  margin-bottom: 0.85rem;
+}
+
+#lembretes-view {
   margin-bottom: 0.85rem;
 }
 

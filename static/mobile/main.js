@@ -39,17 +39,16 @@ const micButton = document.getElementById("mic-button");
 const tabChatButton = document.getElementById("tab-chat");
 const tabFilesButton = document.getElementById("tab-files");
 const tabCameraButton = document.getElementById("tab-camera");
+const tabLembretesButton = document.getElementById("tab-lembretes");
 const chatView = document.getElementById("chat-view");
 const filesView = document.getElementById("files-view");
 const cameraView = document.getElementById("camera-view");
+const lembretesView = document.getElementById("lembretes-view");
 const filesBreadcrumb = document.getElementById("files-breadcrumb");
 const filesList = document.getElementById("files-list");
 const cameraStatus = document.getElementById("camera-status");
 const cameraStream = document.getElementById("camera-stream");
-const lembretesBanner = document.getElementById("lembretes-banner");
 const lembretesLista = document.getElementById("lembretes-lista");
-const pushPrompt = document.getElementById("push-prompt");
-const pushAtivarButton = document.getElementById("push-ativar-button");
 
 function authHeaders(extra = {}) {
   const token = localStorage.getItem(TOKEN_KEY);
@@ -151,77 +150,14 @@ async function checkSession() {
   showDashboard();
   await loadHistory();
   await loadLembretes();
-  initPush();
-}
-
-// --- Web Push -------------------------------------------------------------
-// Aviso de verdade no celular pros lembretes, mesmo com o app fechado (ver
-// push.py/sw.js) — diferente do banner de lembretes acima, que só aparece
-// quando você abre o app. Exige HTTPS (a Push API do navegador não
-// registra service worker em origem HTTP fora de localhost) e permissão de
-// notificação concedida uma vez.
-function urlBase64ToUint8Array(base64) {
-  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
-  const base64Safe = (base64 + padding).replaceAll("-", "+").replaceAll("_", "/");
-  const raw = atob(base64Safe);
-  return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
-}
-
-async function inscreverPush(registration) {
-  const response = await fetch("/api/push/vapid-public-key", { headers: authHeaders() });
-  if (!response.ok) return;
-  const { key } = await response.json();
-  if (!key) return; // VAPID não configurado no servidor (.env) — nada a fazer
-
-  const subscription = await registration.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: urlBase64ToUint8Array(key),
-  });
-
-  await fetch("/api/push/subscribe", {
-    method: "POST",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(subscription.toJSON()),
-  });
-}
-
-async function initPush() {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
-
-  try {
-    const registration = await navigator.serviceWorker.register("/sw.js");
-
-    if (Notification.permission === "granted") {
-      const existente = await registration.pushManager.getSubscription();
-      if (!existente) await inscreverPush(registration);
-      return;
-    }
-
-    if (Notification.permission === "default") {
-      pushPrompt.hidden = false;
-      pushAtivarButton.addEventListener(
-        "click",
-        async () => {
-          pushPrompt.hidden = true;
-          const permissao = await Notification.requestPermission();
-          if (permissao === "granted") await inscreverPush(registration);
-        },
-        { once: true }
-      );
-    }
-    // "denied" — usuário já bloqueou antes, respeita e não insiste
-  } catch (exc) {
-    console.error("Não consegui ativar o Web Push:", exc);
-  }
 }
 
 // --- Lembretes ------------------------------------------------------------
-// Sem notificação push de verdade pro celular (decisão consciente, dava
-// muita infraestrutura nova pra construir) — em vez disso, toda vez que o
-// app abre (e a cada LEMBRETES_POLL_MS enquanto ficar aberto), busca TODOS
-// os lembretes ainda não confirmados (futuros e vencidos) e mostra aqui em
-// cima, visível em qualquer aba, marcando os vencidos com destaque. Cada um
-// fica na lista até você tocar "Ok".
+// Sem notificação push de verdade pro celular (decisão consciente) — em vez
+// disso, toda vez que o app abre (e a cada LEMBRETES_POLL_MS enquanto ficar
+// aberto), busca TODOS os lembretes ainda não confirmados (futuros e
+// vencidos) e mostra na aba "Lembretes", marcando os vencidos com destaque.
+// Cada um fica na lista até você tocar "Ok".
 const LEMBRETES_POLL_MS = 30000;
 
 function formatarQuandoLembrete(iso) {
@@ -236,8 +172,7 @@ async function loadLembretes() {
     const lembretes = await response.json();
 
     if (!lembretes.length) {
-      lembretesBanner.hidden = true;
-      lembretesLista.innerHTML = "";
+      lembretesLista.innerHTML = '<p class="hint">Nenhum lembrete pendente.</p>';
       return;
     }
 
@@ -264,7 +199,9 @@ async function loadLembretes() {
         try {
           await fetch(`/api/lembretes/${lembrete.id}/confirmar`, { method: "POST", headers: authHeaders() });
           item.remove();
-          if (!lembretesLista.children.length) lembretesBanner.hidden = true;
+          if (!lembretesLista.children.length) {
+            lembretesLista.innerHTML = '<p class="hint">Nenhum lembrete pendente.</p>';
+          }
         } catch {
           okButton.disabled = false;
         }
@@ -274,7 +211,6 @@ async function loadLembretes() {
       item.appendChild(okButton);
       lembretesLista.appendChild(item);
     }
-    lembretesBanner.hidden = false;
   } catch {
     // lembretes são um extra — não impede o resto do app de funcionar sem eles
   }
@@ -603,11 +539,11 @@ async function loadFiles(path) {
     for (const entry of entries) {
       const row = document.createElement(entry.is_dir ? "button" : "a");
       row.className = `file-row ${entry.is_dir ? "file-row-dir" : "file-row-file"}`;
+      const filePath = path ? `${path}/${entry.name}` : entry.name;
       if (entry.is_dir) {
         row.type = "button";
-        row.addEventListener("click", () => loadFiles(path ? `${path}/${entry.name}` : entry.name));
+        row.addEventListener("click", () => loadFiles(filePath));
       } else {
-        const filePath = path ? `${path}/${entry.name}` : entry.name;
         row.href = `/api/files/download?path=${encodeURIComponent(filePath)}`;
       }
       const icon = document.createElement("span");
@@ -623,11 +559,50 @@ async function loadFiles(path) {
         size.className = "file-size";
         size.textContent = formatSize(entry.size);
         row.appendChild(size);
+
+        const wrap = document.createElement("div");
+        wrap.className = "file-row-wrap";
+        const emailButton = document.createElement("button");
+        emailButton.type = "button";
+        emailButton.className = "file-email-button";
+        emailButton.setAttribute("aria-label", "Enviar por e-mail");
+        emailButton.textContent = "✉️";
+        emailButton.addEventListener("click", () => enviarArquivoPorEmail(filePath, entry.name, emailButton));
+        wrap.appendChild(row);
+        wrap.appendChild(emailButton);
+        filesList.appendChild(wrap);
+      } else {
+        filesList.appendChild(row);
       }
-      filesList.appendChild(row);
     }
   } catch {
     filesList.innerHTML = '<p class="hint">Deu erro ao listar os arquivos.</p>';
+  }
+}
+
+// Manda o arquivo por e-mail direto da lista, sem precisar passar pelo
+// chat — mesma enviar_arquivo_email (correio.py) que o chat já usava.
+async function enviarArquivoPorEmail(filePath, nomeArquivo, button) {
+  const textoOriginal = button.textContent;
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    const response = await fetch("/api/files/email", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ path: filePath }),
+    });
+    const { mensagem } = await response.json();
+    button.textContent = response.ok ? "✅" : "⚠️";
+    button.title = mensagem || (response.ok ? `${nomeArquivo} enviado por e-mail.` : "Não consegui enviar.");
+  } catch {
+    button.textContent = "⚠️";
+    button.title = "Não consegui enviar — confira a conexão.";
+  } finally {
+    setTimeout(() => {
+      button.textContent = textoOriginal;
+      button.disabled = false;
+    }, 3000);
   }
 }
 
@@ -666,12 +641,18 @@ function showTab(tab) {
   chatView.hidden = tab !== "chat";
   filesView.hidden = tab !== "files";
   cameraView.hidden = tab !== "camera";
+  lembretesView.hidden = tab !== "lembretes";
   tabChatButton.classList.toggle("tab-active", tab === "chat");
   tabFilesButton.classList.toggle("tab-active", tab === "files");
   tabCameraButton.classList.toggle("tab-active", tab === "camera");
+  tabLembretesButton.classList.toggle("tab-active", tab === "lembretes");
 
   if (tab === "files" && filesList.innerHTML === "") {
     loadFiles(currentFilesPath);
+  }
+
+  if (tab === "lembretes") {
+    loadLembretes();
   }
 
   if (tab === "camera") {
@@ -684,5 +665,6 @@ function showTab(tab) {
 tabChatButton.addEventListener("click", () => showTab("chat"));
 tabFilesButton.addEventListener("click", () => showTab("files"));
 tabCameraButton.addEventListener("click", () => showTab("camera"));
+tabLembretesButton.addEventListener("click", () => showTab("lembretes"));
 
 checkSession();
