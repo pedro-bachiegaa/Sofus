@@ -313,3 +313,35 @@ def confirmar_lembrete_mobile(lembrete_id: int) -> None:
     conn.execute("UPDATE lembretes SET confirmado_mobile = 1 WHERE id = ?", (lembrete_id,))
     conn.commit()
     conn.close()
+
+
+def init_resumo_diario_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS resumo_diario (id INTEGER PRIMARY KEY CHECK (id = 1), ultima_data TEXT)"
+    )
+    conn.commit()
+    conn.close()
+
+
+def resumo_ja_dado_hoje(hoje_iso: str) -> bool:
+    """hoje_iso no formato YYYY-MM-DD — usado pelo resumo.py pra só falar
+    o resumo do dia uma vez, mesmo reiniciando o widget várias vezes no
+    mesmo dia (comum durante desenvolvimento)."""
+    init_resumo_diario_db()
+    conn = get_connection()
+    row = conn.execute("SELECT ultima_data FROM resumo_diario WHERE id = 1").fetchone()
+    conn.close()
+    return row is not None and row["ultima_data"] == hoje_iso
+
+
+def marcar_resumo_dado(hoje_iso: str) -> None:
+    init_resumo_diario_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO resumo_diario (id, ultima_data) VALUES (1, ?) "
+        "ON CONFLICT(id) DO UPDATE SET ultima_data = excluded.ultima_data",
+        (hoje_iso,),
+    )
+    conn.commit()
+    conn.close()

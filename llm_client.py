@@ -5,6 +5,14 @@ from typing import Iterator
 
 import ollama
 
+from agenda import (
+    eh_pedido_de_agenda_hoje,
+    eh_pedido_de_compromisso_em_dia,
+    eh_pedido_de_proximo_compromisso,
+    resolver_agenda_hoje,
+    resolver_compromisso_em_dia,
+    resolver_proximo_compromisso,
+)
 from banco import resolver_pergunta_dados
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
@@ -533,6 +541,27 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         full_reply_parts.append(resposta_mcu)
         yield ("text", resposta_mcu)
         save_message("assistant", resposta_mcu)
+        return
+
+    if eh_pedido_de_proximo_compromisso(user_message):
+        resposta_agenda = resolver_proximo_compromisso()
+        full_reply_parts.append(resposta_agenda)
+        yield ("text", resposta_agenda)
+        save_message("assistant", resposta_agenda)
+        return
+
+    if eh_pedido_de_compromisso_em_dia(user_message):
+        resposta_agenda = resolver_compromisso_em_dia(user_message)
+        full_reply_parts.append(resposta_agenda)
+        yield ("text", resposta_agenda)
+        save_message("assistant", resposta_agenda)
+        return
+
+    if eh_pedido_de_agenda_hoje(user_message):
+        resposta_agenda = resolver_agenda_hoje()
+        full_reply_parts.append(resposta_agenda)
+        yield ("text", resposta_agenda)
+        save_message("assistant", resposta_agenda)
         return
 
     # Pergunta analítica sobre os próprios dados do Sofos ("quantas

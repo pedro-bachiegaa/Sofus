@@ -99,3 +99,8 @@ LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS = int(os.getenv("SOFOS_LEMBRETE_ANTECEDENCIA_
 # Google usada pra logar lá, usada só pra achar o UID no Firestore via
 # Firebase Admin (a chave de serviço em si fica em secrets/, fora do git).
 NEXO_GOOGLE_EMAIL = os.getenv("NEXO_GOOGLE_EMAIL", "")
+
+# Agenda (agenda.py) — dois calendários Google, ambos compartilhados
+# (só leitura) com a mesma conta de serviço do Nexo. A pessoal reaproveita
+# NEXO_GOOGLE_EMAIL (mesma conta); a do trabalho é separada.
+AGENDA_TRABALHO_EMAIL = os.getenv("AGENDA_TRABALHO_EMAIL", "")

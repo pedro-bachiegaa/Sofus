@@ -85,6 +85,38 @@ def _proxima_ocorrencia_dia_semana(base: datetime, dia_semana_alvo: int) -> date
     return base + timedelta(days=dias_ate)
 
 
+def resolver_referencia_de_dia(texto: str, agora: datetime | None = None):
+    """Acha uma referência de dia solta no texto (hoje/amanhã/depois de
+    amanhã/dia da semana) — devolve (data, texto sem essa referência) ou
+    None se não achar nenhuma. Extraído separado de interpretar_pedido
+    (que é especificamente sobre CRIAR lembrete, com sua própria lógica de
+    "empurra 7 dias se já passou" ligada ao horário) pra dar pra reusar em
+    consultas que só precisam da DATA, tipo agenda.py perguntando "que
+    horas é meu compromisso segunda" — sem duplicar/arriscar mexer na
+    lógica de lembretes já testada."""
+    agora = agora or datetime.now()
+
+    m = _DEPOIS_DE_AMANHA.search(texto)
+    if m:
+        return (agora + timedelta(days=2)).date(), _remover_trecho(texto, m)
+
+    m = _AMANHA.search(texto)
+    if m:
+        return (agora + timedelta(days=1)).date(), _remover_trecho(texto, m)
+
+    m = _DIA_SEMANA.search(texto)
+    if m:
+        alvo = DIAS_SEMANA[m.group(1).lower()]
+        data = _proxima_ocorrencia_dia_semana(agora, alvo).date()
+        return data, _remover_trecho(texto, m)
+
+    m = _HOJE.search(texto)
+    if m:
+        return agora.date(), _remover_trecho(texto, m)
+
+    return None
+
+
 def _remover_trecho(texto: str, match: re.Match) -> str:
     return (texto[: match.start()] + " " + texto[match.end() :]).strip()
 
@@ -236,6 +268,18 @@ def resolver_listar_lembretes() -> str:
     if len(itens) == 1:
         return f"Você tem 1 lembrete — {itens[0]}."
     return f"Você tem {len(itens)} lembretes: " + "; ".join(itens) + "."
+
+
+def listar_lembretes_de_hoje() -> list[str]:
+    """Usado pelo resumo.py (resumo do dia) — só os de hoje, formatados
+    como "HH:MM: texto", já que quem chama monta a frase inteira."""
+    hoje = datetime.now().date()
+    itens = []
+    for l in listar_lembretes_pendentes(limite=50):
+        quando = datetime.fromisoformat(l["quando"])
+        if quando.date() == hoje:
+            itens.append(f"{quando.strftime('%H:%M')}: {l['texto']}")
+    return itens
 
 
 def lembretes_checar_e_notificar() -> None:

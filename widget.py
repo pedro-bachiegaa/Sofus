@@ -70,7 +70,16 @@ from financas import (
     resolver_resumo_financeiro,
     sincronizar_lembretes_contas_fixas,
 )
+from agenda import (
+    eh_pedido_de_agenda_hoje,
+    eh_pedido_de_compromisso_em_dia,
+    eh_pedido_de_proximo_compromisso,
+    resolver_agenda_hoje,
+    resolver_compromisso_em_dia,
+    resolver_proximo_compromisso,
+)
 from knowledge import buscar_conhecimento_relevante, ensinar_conhecimento, extrair_ensinamento, init_knowledge_db
+from resumo import deve_dar_resumo_hoje, marcar_resumo_dado_hoje, montar_resumo_do_dia
 from vingadores import (
     eh_pedido_de_marcar_assistido,
     eh_pedido_de_proximo_assistir,
@@ -707,6 +716,24 @@ class JanelaFlutuante:
         self._print_console("Sofos iniciado.")
         self._print_console(f"Modelo: {MODELO_TEXTO}")
         self._print_console(f"Voz: {'ativada' if VOZ_ATIVADA else 'desativada'}")
+        threading.Thread(target=self._dar_resumo_do_dia_se_ainda_nao_deu, daemon=True).start()
+
+    def _dar_resumo_do_dia_se_ainda_nao_deu(self):
+        """Uma vez por dia (ver resumo.py/db.py) — junta lembretes de
+        hoje, contas fixas vencendo e o próximo da maratona MCU numa fala
+        só, ao abrir o widget. Roda em thread pra não travar pronto()
+        esperando o Firestore do Nexo/Doomsday responder."""
+        try:
+            if not deve_dar_resumo_hoje():
+                return
+            resultado = montar_resumo_do_dia()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+            marcar_resumo_dado_hoje()
+        except Exception as e:
+            self._print_console(f"[resumo] erro ao montar resumo do dia: {e}")
 
     def enviar_texto(self, texto: str):
         texto = (texto or "").strip()
@@ -952,6 +979,26 @@ class JanelaFlutuante:
             threading.Thread(target=self._executar_quantos_faltam, daemon=True).start()
             return
 
+        # ── Caso 2d-septies: Agenda de hoje (Google Calendar, pessoal +
+        # trabalho) ── Direto do agenda.py, mesmo motivo dos outros: sem
+        # isso o Ollama inventaria compromisso que não existe. "Próximo
+        # compromisso" checado ANTES do genérico: as duas frases batem no
+        # mesmo gatilho ("compromisso"/"reunião"), mas "próximo" pede um
+        # filtro diferente (só o que ainda não passou, não a lista toda).
+        if eh_pedido_de_proximo_compromisso(texto):
+            threading.Thread(target=self._executar_proximo_compromisso, daemon=True).start()
+            return
+        if eh_pedido_de_compromisso_em_dia(texto):
+            threading.Thread(
+                target=self._executar_compromisso_em_dia,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+        if eh_pedido_de_agenda_hoje(texto):
+            threading.Thread(target=self._executar_agenda_hoje, daemon=True).start()
+            return
+
         # ── Caso 2e: Pergunta sobre downloads passados ─────
         # Checado antes do Ollama de propósito — testado na prática, um
         # bloco de contexto sozinho não bastou pro modelo não inventar
@@ -1179,6 +1226,15 @@ class JanelaFlutuante:
             return
         if eh_pedido_de_quantos_faltam(texto):
             self._executar_quantos_faltam()
+            return
+        if eh_pedido_de_proximo_compromisso(texto):
+            self._executar_proximo_compromisso()
+            return
+        if eh_pedido_de_compromisso_em_dia(texto):
+            self._executar_compromisso_em_dia(texto)
+            return
+        if eh_pedido_de_agenda_hoje(texto):
+            self._executar_agenda_hoje()
             return
 
         if eh_pergunta_sobre_downloads(texto):
@@ -1704,6 +1760,56 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao consultar Doomsday: {e}\n\n")
             self._atualizar_status("Erro ao consultar Doomsday.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_agenda_hoje(self):
+        """Compromissos de hoje (pessoal + trabalho, ver agenda.py)."""
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_agenda_hoje()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar a agenda: {e}\n\n")
+            self._atualizar_status("Erro ao consultar a agenda.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_proximo_compromisso(self):
+        """Só o próximo evento que ainda não passou (ver agenda.py) —
+        diferente de _executar_agenda_hoje, que lista o dia inteiro."""
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_proximo_compromisso()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar a agenda: {e}\n\n")
+            self._atualizar_status("Erro ao consultar a agenda.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_compromisso_em_dia(self, texto: str):
+        """Compromisso de um dia específico ("que horas é meu compromisso
+        segunda", ver agenda.py) — não só hoje."""
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_compromisso_em_dia(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar a agenda: {e}\n\n")
+            self._atualizar_status("Erro ao consultar a agenda.")
         finally:
             self._habilitar_botoes()
 

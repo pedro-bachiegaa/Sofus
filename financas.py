@@ -324,8 +324,7 @@ def resolver_resumo_financeiro(texto: str) -> str:
     mes = _mk()
 
     if _PALAVRA_VR.search(texto):
-        saldo = _calcular_vr(dados, mes)
-        return f"Seu saldo de vale refeição esse mês é R$ {saldo:.2f}".replace(".", ",") + "."
+        return _formatar_saldo_vr(dados, mes)
 
     if _PALAVRA_TOP.search(texto):
         saldo = _calcular_top(dados, mes)
@@ -341,6 +340,43 @@ def resolver_resumo_financeiro(texto: str) -> str:
 
     total = _calcular_gasto_mes(dados, mes)
     return f"Você já gastou R$ {total:.2f}".replace(".", ",") + " esse mês (sem contar vale refeição/transporte)."
+
+
+def _formatar_saldo_vr(dados: dict, mes: str) -> str:
+    saldo = _calcular_vr(dados, mes)
+    return f"Seu saldo de vale refeição é R$ {saldo:.2f}".replace(".", ",") + "."
+
+
+def saldo_vr_frase() -> str | None:
+    """Usado pelo resumo.py (resumo do dia) — None se não der pra
+    calcular (Nexo não configurado, sem dados, Firestore fora do ar)."""
+    if not financas_configurado():
+        return None
+    try:
+        snap = _doc_ref().get()
+    except Exception:
+        return None
+    if not snap.exists:
+        return None
+    return _formatar_saldo_vr(snap.to_dict(), _mk())
+
+
+def contas_fixas_vencendo_hoje() -> list[dict]:
+    """Usado pelo resumo.py — só as de HOJE (diferente de
+    sincronizar_lembretes_contas_fixas, que olha os próximos
+    DIAS_ANTECEDENCIA_CONTA_FIXA dias)."""
+    if not financas_configurado():
+        return []
+    try:
+        snap = _doc_ref().get()
+    except Exception:
+        return []
+    if not snap.exists:
+        return []
+    dados = snap.to_dict()
+    md = (dados.get("data") or {}).get(_mk()) or {}
+    hoje = date.today().day
+    return [b for b in md.get("fixedBills", []) if not b.get("paid") and b.get("dueDay") == hoje]
 
 
 # ── Lembrete automático de contas fixas vencendo ─────────────────────────

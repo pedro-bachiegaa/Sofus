@@ -41,3 +41,6 @@ pywebpush               # Web Push VAPID pro celular, mesmo com o app fechado (p
 
 # ── Integração com o Nexo (finanças pessoais) ──────────────
 firebase-admin          # lê/grava direto no Firestore do app Nexo (financas.py)
+
+# ── Agenda (Google Calendar, pessoal + trabalho) ───────────
+google-api-python-client  # lê eventos via Calendar API, mesma conta de serviço do Nexo (agenda.py)
