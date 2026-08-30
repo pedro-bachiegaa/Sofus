@@ -70,8 +70,17 @@
       </div>
 
       <div id="chat-view">
-        <div id="chat-log" aria-live="polite"></div>
-        <p id="chat-status" class="hint"></p>
+        <div class="core-stage" id="core-stage" data-state="idle">
+          <div class="core-wrap">
+            <canvas id="chat-core-canvas" width="220" height="220"></canvas>
+            <div class="pulse-ring"></div>
+            <div class="core-glow"></div>
+            <div class="core-point"></div>
+          </div>
+          <div class="core-state" id="core-state">Online</div>
+        </div>
+
+        <div class="messages-panel" id="messages" aria-live="polite"></div>
 
         <form id="chat-form">
           <button type="button" id="mic-button" class="mic-button" aria-label="Gravar áudio">
@@ -80,6 +89,7 @@
           <input id="chat-input" type="text" placeholder="Digite uma mensagem..." autocomplete="off" required />
           <button type="submit" class="send-button" aria-label="Enviar">›</button>
         </form>
+        <audio id="tts-audio" preload="auto" src="/static/mobile/silencio.wav"></audio>
       </div>
 
       <div id="files-view" hidden>

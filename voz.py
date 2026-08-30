@@ -530,6 +530,30 @@ def _obter_voz_piper():
     return _voz_piper
 
 
+def sintetizar_piper_bytes(texto: str, velocidade: float = 1.0) -> bytes:
+    """Mesma síntese de _falar_piper, mas devolve os bytes do WAV em vez
+    de tocar local — usado pelo /api/tts (voz no celular, ver tts.py),
+    que precisa mandar o áudio pela rede, não tocar no alto-falante do
+    PC. Levanta FileNotFoundError se o modelo Piper não estiver baixado
+    (quem chama decide o fallback, diferente de _falar_piper que já cai
+    pro edge-tts sozinho)."""
+    import io
+    import wave
+    from piper import SynthesisConfig
+
+    voz = _obter_voz_piper()
+
+    syn_config = None
+    if velocidade != 1.0:
+        base = voz.config.length_scale or 1.0
+        syn_config = SynthesisConfig(length_scale=base / velocidade)
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav_file:
+        voz.synthesize_wav(texto, wav_file, syn_config=syn_config)
+    return buffer.getvalue()
+
+
 def _falar_piper(texto: str, velocidade: float = 1.0):
     """
     Síntese de voz usando Piper TTS — neural e, ao contrário do edge-tts

@@ -107,7 +107,12 @@ def _salvar_watched(watched: set) -> None:
 def _normalizar(s: str) -> str:
     s = s.lower()
     troca = str.maketrans("áàâãéêíóôõúüç", "aaaaeeiooouuc")
-    return s.translate(troca)
+    s = s.translate(troca)
+    # transcrição de voz (ver /api/transcrever) insere vírgula/ponto que o
+    # texto digitado não tem — "Demolidor, temporada 1" não batia com o
+    # título real "Demolidor — Temporada 1" por causa só da vírgula.
+    s = re.sub(r"[,.;:!?]", " ", s)
+    return re.sub(r"\s{2,}", " ", s).strip()
 
 
 _STOPWORDS_BUSCA = {"de", "da", "do", "das", "dos", "a", "o", "as", "os", "em", "no", "na", "com", "para", "pra"}

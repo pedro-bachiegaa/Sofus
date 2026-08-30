@@ -1,9 +1,11 @@
 // Núcleo holográfico compartilhado com o widget desktop (static/shared/
-// holo-core.js) — cada instância roda seu próprio requestAnimationFrame,
-// sem ligação com o estado do chat (mobile não tem voz/estados como o
-// widget, só o mesmo visual pra manter identidade entre as duas telas).
+// holo-core.js) — cada instância roda seu próprio requestAnimationFrame.
+// O da aba Chat (chatCore) reage aos mesmos 5 estados do widget
+// (idle/ouvindo/processando/falando/executando, ver setState mais
+// abaixo); mark/hero são só decorativos, sempre idle.
 createSofosCore(document.getElementById("mark-canvas"), 34);
 createSofosCore(document.getElementById("hero-canvas"), 150);
+const chatCore = createSofosCore(document.getElementById("chat-core-canvas"), 220);
 
 const TOKEN_KEY = "sofos_mobile_token";
 
@@ -27,8 +29,9 @@ const pinInput = document.getElementById("pin-input");
 const loginError = document.getElementById("login-error");
 const dashboardStatus = document.getElementById("dashboard-status");
 const logoutButton = document.getElementById("logout-button");
-const chatLog = document.getElementById("chat-log");
-const chatStatus = document.getElementById("chat-status");
+const coreStage = document.getElementById("core-stage");
+const coreStateEl = document.getElementById("core-state");
+const messagesPanel = document.getElementById("messages");
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
 const micButton = document.getElementById("mic-button");
@@ -67,22 +70,61 @@ function showLogin(message) {
   }
 }
 
+// --- Esfera: mesmos 5 estados do widget desktop -------------------------
+const STATE_LABEL = {
+  idle: "Online", ouvindo: "Ouvindo", processando: "Processando",
+  falando: "Falando", executando: "Executando",
+};
+let currentBaseState = "idle";
+
+function setState(name, detalhe) {
+  currentBaseState = name;
+  coreStage.dataset.state = name;
+  coreStateEl.textContent = detalhe || STATE_LABEL[name] || name;
+  chatCore.setStateMult(
+    name === "idle" ? 1 : name === "processando" || name === "executando" ? 2.2 : name === "ouvindo" ? 1.6 : 1
+  );
+  chatCore.setHotShift(name === "executando" ? 1 : 0);
+}
+
+let ampT = 0, ampRaf = null;
+function ampLoop() {
+  ampT += 0.06;
+  const v = Math.abs(Math.sin(ampT) * 0.6 + Math.sin(ampT * 2.3) * 0.4);
+  document.documentElement.style.setProperty("--amp", v.toFixed(3));
+  ampRaf = requestAnimationFrame(ampLoop);
+}
+function startAmp() { if (!ampRaf) ampLoop(); }
+function stopAmp() {
+  if (ampRaf) { cancelAnimationFrame(ampRaf); ampRaf = null; }
+  document.documentElement.style.setProperty("--amp", "0");
+}
+
+// --- Últimas mensagens (bolhas, igual o widget — sem histórico rolável
+//     aqui, só as últimas MAX_MENSAGENS_VISIVEIS) ------------------------
+const MAX_MENSAGENS_VISIVEIS = 4;
+
 function addMessage(role, text) {
+  const who = role === "user" ? "you" : "sofos";
   const bubble = document.createElement("div");
-  bubble.className = `msg msg-${role}`;
-  bubble.textContent = text;
-  chatLog.appendChild(bubble);
-  chatLog.scrollTop = chatLog.scrollHeight;
+  bubble.className = `bubble ${who}`;
+  bubble.innerHTML = `<div class="who">${who === "you" ? "Você" : "Sofos"}</div><p></p>`;
+  bubble.querySelector("p").textContent = text;
+  messagesPanel.appendChild(bubble);
+  while (messagesPanel.children.length > MAX_MENSAGENS_VISIVEIS) {
+    messagesPanel.removeChild(messagesPanel.firstElementChild);
+  }
+  messagesPanel.scrollTop = messagesPanel.scrollHeight;
   return bubble;
 }
 
 async function loadHistory() {
-  chatLog.innerHTML = "";
+  messagesPanel.innerHTML = "";
   try {
     const response = await fetch("/api/history", { headers: authHeaders() });
     if (!response.ok) return;
     const messages = await response.json();
-    for (const msg of messages) {
+    for (const msg of messages.slice(-MAX_MENSAGENS_VISIVEIS)) {
       addMessage(msg.role === "user" ? "user" : "assistant", msg.content);
     }
   } catch {
@@ -281,9 +323,10 @@ async function sendMessage(text, { falarResposta = false } = {}) {
   addMessage("user", text);
   chatInput.value = "";
   chatInput.disabled = true;
-  chatStatus.textContent = "pensando...";
+  setState("processando");
 
   const assistantBubble = addMessage("assistant", "");
+  const assistantP = assistantBubble.querySelector("p");
   let accumulated = "";
 
   try {
@@ -320,9 +363,9 @@ async function sendMessage(text, { falarResposta = false } = {}) {
           const raw = line.slice("data: ".length);
           try {
             const { tool, detail } = JSON.parse(raw);
-            chatStatus.textContent = (STATUS_LABELS[tool] || tool) + (detail ? ` (${detail})` : "");
+            setState("executando", (STATUS_LABELS[tool] || tool) + (detail ? ` (${detail})` : ""));
           } catch {
-            chatStatus.textContent = raw;
+            setState("executando", raw);
           }
           continue;
         }
@@ -331,16 +374,16 @@ async function sendMessage(text, { falarResposta = false } = {}) {
         if (!line) continue;
         const chunk = line.slice("data: ".length).replaceAll("\\n", "\n");
         accumulated += chunk;
-        assistantBubble.textContent = accumulated;
-        chatLog.scrollTop = chatLog.scrollHeight;
+        assistantP.textContent = accumulated;
+        messagesPanel.scrollTop = messagesPanel.scrollHeight;
       }
     }
   } catch {
-    assistantBubble.textContent = accumulated || "Deu erro ao falar com o Sofos agora.";
+    assistantP.textContent = accumulated || "Deu erro ao falar com o Sofos agora.";
   } finally {
-    chatStatus.textContent = "";
     chatInput.disabled = false;
     chatInput.focus();
+    if (!falarResposta) setState("idle");
   }
 
   if (falarResposta && accumulated.trim()) {
@@ -356,6 +399,35 @@ chatForm.addEventListener("submit", (event) => {
 });
 
 // --- Voz: falar a resposta (TTS) ----------------------------------------
+// Safari do iPhone só deixa audio.play() funcionar sem interação do
+// usuário se ALGUM play() já tiver sido disparado direto (síncrono, sem
+// nenhum await no meio) dentro de um toque real antes — ver
+// destravarAudio(), chamado bem no início de iniciarGravacao(). Sem isso,
+// o play() aqui embaixo (que só acontece depois de gravar → transcrever →
+// esperar a resposta do chat, várias etapas assíncronas depois do toque)
+// falhava sempre, silenciosamente.
+const ttsAudio = document.getElementById("tts-audio");
+let audioDestravado = false;
+
+function destravarAudio() {
+  if (audioDestravado) return;
+  ttsAudio.play()
+    .then(() => {
+      ttsAudio.pause();
+      ttsAudio.currentTime = 0;
+      audioDestravado = true;
+    })
+    .catch(() => {
+      // se falhar aqui também vai falhar tocar a resposta depois — sem
+      // problema, o texto continua aparecendo na tela normalmente
+    });
+}
+
+ttsAudio.addEventListener("ended", () => {
+  stopAmp();
+  setState("idle");
+});
+
 async function falarTexto(texto) {
   try {
     const response = await fetch("/api/tts", {
@@ -363,15 +435,19 @@ async function falarTexto(texto) {
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ text: texto, rate: 1.0 }),
     });
-    if (!response.ok) return;
+    if (!response.ok) {
+      setState("idle");
+      return;
+    }
     const blob = await response.blob();
-    const audio = new Audio(URL.createObjectURL(blob));
-    audio.play().catch(() => {
-      // autoplay bloqueado às vezes exige interação — silencioso, o
-      // texto da resposta já está na tela de qualquer jeito
-    });
+    ttsAudio.src = URL.createObjectURL(blob);
+    setState("falando");
+    startAmp();
+    await ttsAudio.play();
   } catch {
     // TTS é um extra — nunca deve travar o chat se falhar
+    stopAmp();
+    setState("idle");
   }
 }
 
@@ -391,7 +467,7 @@ function _mimeTypeSuportado() {
 
 async function iniciarGravacao() {
   if (!navigator.mediaDevices || !window.MediaRecorder) {
-    chatStatus.textContent = "Esse navegador não suporta gravação de áudio.";
+    setState("idle", "Sem suporte a gravação de áudio");
     return;
   }
   try {
@@ -412,8 +488,9 @@ async function iniciarGravacao() {
     mediaRecorder.start();
     gravando = true;
     micButton.classList.add("gravando");
+    setState("ouvindo");
   } catch {
-    chatStatus.textContent = "Não consegui acessar o microfone.";
+    setState("idle", "Não consegui acessar o microfone");
   }
 }
 
@@ -424,7 +501,7 @@ function pararGravacao() {
 }
 
 async function enviarAudioParaTranscrever(blob) {
-  chatStatus.textContent = "transcrevendo...";
+  setState("processando", "Transcrevendo...");
   try {
     const extensao = blob.type.includes("mp4") ? "mp4" : "webm";
     const formData = new FormData();
@@ -436,22 +513,22 @@ async function enviarAudioParaTranscrever(blob) {
       body: formData,
     });
     if (!response.ok) {
-      chatStatus.textContent = "Não consegui transcrever o áudio.";
+      setState("idle", "Não consegui transcrever o áudio");
       return;
     }
     const { texto } = await response.json();
-    chatStatus.textContent = "";
     if (texto && texto.trim()) {
       sendMessage(texto.trim(), { falarResposta: true });
     } else {
-      chatStatus.textContent = "Não entendi nada no áudio.";
+      setState("idle", "Não entendi nada no áudio");
     }
   } catch {
-    chatStatus.textContent = "Não consegui transcrever o áudio.";
+    setState("idle", "Não consegui transcrever o áudio");
   }
 }
 
 micButton.addEventListener("click", () => {
+  destravarAudio(); // tem que ser a primeira coisa, síncrona, direto no toque
   if (gravando) {
     pararGravacao();
   } else {

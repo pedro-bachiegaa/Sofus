@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from auth import create_session, init_auth_db, require_auth, verify_pin
-from config import OLLAMA_MODEL, VAPID_PUBLIC_KEY
+from config import OLLAMA_MODEL, TTS_PROVIDER, VAPID_PUBLIC_KEY
 from db import (
     confirmar_lembrete_mobile,
     count_memories,
@@ -216,7 +216,10 @@ def remember(request: RememberRequest, _: None = Depends(require_auth)) -> dict:
 @app.post("/api/tts")
 async def tts(request: TtsRequest, _: None = Depends(require_auth)) -> Response:
     audio = await synthesize_speech(request.text, rate=request.rate)
-    return Response(content=audio, media_type="audio/mpeg")
+    # Piper devolve WAV, edge-tts/ElevenLabs devolvem MP3 — tipo errado
+    # aqui faz o <audio> do navegador falhar silenciosamente ao decodificar.
+    media_type = "audio/wav" if TTS_PROVIDER == "piper" else "audio/mpeg"
+    return Response(content=audio, media_type=media_type)
 
 
 @app.post("/api/transcrever")

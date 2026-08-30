@@ -21,8 +21,11 @@ _VERBO_CONCLUIR = re.compile(
 # da palavra "lista" — diferente de "tira"/"remove" (genéricos demais sem
 # esse contexto), então esse padrão dispara mesmo sem _PALAVRA_LISTA. Com
 # grupo de captura pra extrair X direto, sem precisar limpar o resto.
+# [\s,]+ (não só \s+) nas duas pontas do meio — transcrição de voz às
+# vezes bota vírgula logo depois de "marca" ("Marca, levar o lixo, como
+# feito"), e sem aceitar vírgula ali o regex simplesmente não casava nada.
 _PADRAO_MARCAR_FEITO = re.compile(
-    r"\bmarca\w*\s+(.*?)\s+como\s+(?:feit[ao]|conclu[íi]d[ao]|pront[ao])\b", re.IGNORECASE
+    r"\bmarca\w*[\s,]+(.*?)[\s,]+como\s+(?:feit[ao]|conclu[íi]d[ao]|pront[ao])\b", re.IGNORECASE
 )
 
 _LIMPAR_REF_LISTA = re.compile(
@@ -79,7 +82,12 @@ def resolver_listar_tarefas() -> str:
 def _normalizar(s: str) -> str:
     s = s.lower()
     troca = str.maketrans("áàâãéêíóôõúüç", "aaaaeeiooouuc")
-    return s.translate(troca)
+    s = s.translate(troca)
+    # transcrição de voz (ver /api/transcrever) insere vírgula/ponto que o
+    # texto digitado não tem — sem isso, "leva o lixo," (com vírgula) não
+    # batia com a tarefa salva como "leva o lixo".
+    s = re.sub(r"[,.;:!?]", " ", s)
+    return re.sub(r"\s{2,}", " ", s).strip()
 
 
 def resolver_concluir_tarefa(texto: str) -> str:

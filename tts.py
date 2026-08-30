@@ -57,7 +57,23 @@ async def _synthesize_elevenlabs(text: str) -> bytes:
     return await asyncio.to_thread(_synthesize_elevenlabs_sync, text)
 
 
+async def _synthesize_piper(text: str, rate: float) -> bytes:
+    """Piper roda em CPU e é bloqueante (sem versão async própria) — via
+    asyncio.to_thread pelo mesmo motivo do ElevenLabs acima: não travar
+    outras requisições enquanto sintetiza. Import de voz.py fica aqui
+    dentro (não no topo do arquivo) só por clareza — quem não usa Piper
+    nunca paga o custo de carregar esse módulo mais pesado."""
+    import voz
+
+    return await asyncio.to_thread(voz.sintetizar_piper_bytes, text, rate)
+
+
 async def synthesize_speech(text: str, rate: float = 1.0, voice: str = TTS_VOICE) -> bytes:
     if TTS_PROVIDER == "elevenlabs" and ELEVENLABS_API_KEY:
         return await _synthesize_elevenlabs(text)
+    if TTS_PROVIDER == "piper":
+        try:
+            return await _synthesize_piper(text, rate)
+        except FileNotFoundError:
+            pass  # modelo Piper não baixado nessa máquina — cai pro edge-tts
     return await _synthesize_edge(text, rate, voice)
