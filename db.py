@@ -531,6 +531,23 @@ def init_tasks_db() -> None:
         )
         """
     )
+    # ADD COLUMN em cima de CREATE TABLE IF NOT EXISTS, mesmo padrão do
+    # push_notificado em lembretes: quem já tinha `tasks` antes do gatilho
+    # por evento existir ("quando eu chegar em casa...") não pode ficar com
+    # o banco desatualizado. trigger_type distingue tarefa por HORÁRIO
+    # (padrão, devorada por tasks_vencidas) de tarefa por EVENTO (due_at
+    # aqui vira só "não antes de", quem dispara de verdade é o usuário
+    # dizendo "cheguei"/"saí" — ver tasks_aguardando_evento). trigger_data
+    # guarda {"evento": "chegada"|"saida", "local": ..., "recorrente": bool}
+    # como JSON pras tarefas por evento.
+    try:
+        conn.execute("ALTER TABLE tasks ADD COLUMN trigger_type TEXT NOT NULL DEFAULT 'time'")
+    except sqlite3.OperationalError:
+        pass  # coluna já existe
+    try:
+        conn.execute("ALTER TABLE tasks ADD COLUMN trigger_data TEXT")
+    except sqlite3.OperationalError:
+        pass  # coluna já existe
     conn.commit()
     conn.close()
 
@@ -543,13 +560,15 @@ def criar_task(
     priority: str = "normal",
     source: str = "chat",
     actions: str = '["notification"]',
+    trigger_type: str = "time",
+    trigger_data: str | None = None,
 ) -> int:
     init_tasks_db()
     conn = get_connection()
     cursor = conn.execute(
-        "INSERT INTO tasks (title, description, status, priority, created_at, due_at, recurrence, source, actions) "
-        "VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
-        (title, description, priority, _now(), due_at, recurrence, source, actions),
+        "INSERT INTO tasks (title, description, status, priority, created_at, due_at, recurrence, source, actions, trigger_type, trigger_data) "
+        "VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
+        (title, description, priority, _now(), due_at, recurrence, source, actions, trigger_type, trigger_data),
     )
     conn.commit()
     novo_id = cursor.lastrowid
@@ -592,12 +611,32 @@ def listar_tasks_ativas(limite: int = 50) -> list[dict]:
 
 
 def tasks_vencidas(agora_iso: str) -> list[dict]:
-    """pending/scheduled cujo due_at já passou — é isso que o scheduler
-    (tasks.checar_tasks_e_executar) dispara a cada checagem."""
+    """pending/scheduled POR HORÁRIO cujo due_at já passou — é isso que o
+    scheduler (tasks.checar_tasks_e_executar) dispara a cada checagem.
+    trigger_type='event' fica de fora de propósito: essas só disparam
+    quando o usuário diz "cheguei"/"saí" (ver tasks_aguardando_evento),
+    nunca por polling de due_at."""
     init_tasks_db()
     conn = get_connection()
     rows = conn.execute(
-        "SELECT * FROM tasks WHERE status IN ('pending', 'scheduled') AND due_at <= ? ORDER BY due_at ASC",
+        "SELECT * FROM tasks WHERE status IN ('pending', 'scheduled') AND trigger_type = 'time' AND due_at <= ? "
+        "ORDER BY due_at ASC",
+        (agora_iso,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def tasks_aguardando_evento(agora_iso: str) -> list[dict]:
+    """pending/scheduled POR EVENTO cujo due_at ("não antes de") já
+    chegou — candidatas a disparar quando o usuário disser "cheguei"/
+    "saí". Filtro fino por evento/local é feito em Python (tasks.py), não
+    aqui em SQL, pra não depender da extensão JSON1 do SQLite."""
+    init_tasks_db()
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT * FROM tasks WHERE status IN ('pending', 'scheduled') AND trigger_type = 'event' AND due_at <= ? "
+        "ORDER BY due_at ASC",
         (agora_iso,),
     ).fetchall()
     conn.close()

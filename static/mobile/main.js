@@ -40,15 +40,18 @@ const tabChatButton = document.getElementById("tab-chat");
 const tabFilesButton = document.getElementById("tab-files");
 const tabCameraButton = document.getElementById("tab-camera");
 const tabLembretesButton = document.getElementById("tab-lembretes");
+const tabTarefasButton = document.getElementById("tab-tarefas");
 const chatView = document.getElementById("chat-view");
 const filesView = document.getElementById("files-view");
 const cameraView = document.getElementById("camera-view");
 const lembretesView = document.getElementById("lembretes-view");
+const tarefasView = document.getElementById("tarefas-view");
 const filesBreadcrumb = document.getElementById("files-breadcrumb");
 const filesList = document.getElementById("files-list");
 const cameraStatus = document.getElementById("camera-status");
 const cameraStream = document.getElementById("camera-stream");
 const lembretesLista = document.getElementById("lembretes-lista");
+const tarefasLista = document.getElementById("tarefas-lista");
 
 function authHeaders(extra = {}) {
   const token = localStorage.getItem(TOKEN_KEY);
@@ -150,6 +153,7 @@ async function checkSession() {
   showDashboard();
   await loadHistory();
   await loadLembretes();
+  await loadTarefas();
 }
 
 // --- Lembretes ------------------------------------------------------------
@@ -219,6 +223,122 @@ async function loadLembretes() {
 setInterval(() => {
   if (!dashboard.hidden) loadLembretes();
 }, LEMBRETES_POLL_MS);
+
+// --- Tarefas (tasks.py — Task Manager, com prazo/recorrência/evento) ------
+// Diferente de Lembretes (aviso simples com horário): aqui inclui tarefa
+// ÚNICA com prazo, RECORRENTE (repete) e por EVENTO ("quando eu chegar em
+// casa..." — ver tasks.py). O back-end devolve os campos crus (due_at,
+// recurrence, trigger_type, trigger_data como JSON em string) e aqui
+// formata pra exibição, mesmo padrão de loadLembretes/formatarQuandoLembrete
+// acima. Cada item tem dois botões — Concluir e Cancelar — em vez do "Ok"
+// único de lembrete, porque tarefa tem os dois conceitos separados
+// (ver tasks.concluir_task_manualmente vs tasks.cancelar_task).
+const TAREFAS_POLL_MS = 30000;
+const DIAS_SEMANA_LABEL = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"];
+
+function formatarQuandoTarefa(tarefa) {
+  if (tarefa.trigger_type === "event") {
+    let dados = {};
+    try {
+      dados = JSON.parse(tarefa.trigger_data || "{}");
+    } catch {
+      dados = {};
+    }
+    const local = dados.local || "casa";
+    const gatilho = dados.evento === "saida" ? `quando você sair de ${local}` : `quando você chegar em ${local}`;
+    return dados.recorrente ? `${gatilho} (sempre)` : gatilho;
+  }
+
+  const quando = new Date(tarefa.due_at);
+  let texto = quando.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  if (tarefa.recurrence) {
+    try {
+      const rec = JSON.parse(tarefa.recurrence);
+      if (rec.tipo === "diaria") texto += " (todo dia)";
+      else if (rec.tipo === "intervalo") texto += ` (a cada ${rec.dias} dias)`;
+      else if (rec.tipo === "semanal") texto += ` (toda ${rec.dias_semana.map((d) => DIAS_SEMANA_LABEL[d]).join(", ")})`;
+      else if (rec.tipo === "mensal") texto += ` (todo dia ${rec.dia_mes} do mês)`;
+    } catch {
+      // recorrência mal-formada não deve derrubar a exibição do resto da tarefa
+    }
+  }
+  return texto;
+}
+
+function removerTarefaDaLista(item) {
+  item.remove();
+  if (!tarefasLista.children.length) {
+    tarefasLista.innerHTML = '<p class="hint">Nenhuma tarefa agendada.</p>';
+  }
+}
+
+async function loadTarefas() {
+  try {
+    const response = await fetch("/api/tasks/ativas", { headers: authHeaders() });
+    if (!response.ok) return;
+    const tarefas = await response.json();
+
+    if (!tarefas.length) {
+      tarefasLista.innerHTML = '<p class="hint">Nenhuma tarefa agendada.</p>';
+      return;
+    }
+
+    tarefasLista.innerHTML = "";
+    for (const tarefa of tarefas) {
+      const item = document.createElement("div");
+      item.className = "tarefa-item";
+
+      const texto = document.createElement("div");
+      texto.className = "tarefa-texto";
+      texto.innerHTML = '<span class="quando"></span><span class="conteudo"></span>';
+      texto.querySelector(".quando").textContent = formatarQuandoTarefa(tarefa);
+      texto.querySelector(".conteudo").textContent = tarefa.title;
+
+      const acoes = document.createElement("div");
+      acoes.className = "tarefa-acoes";
+
+      const concluirButton = document.createElement("button");
+      concluirButton.type = "button";
+      concluirButton.className = "tarefa-concluir";
+      concluirButton.textContent = "Concluir";
+      concluirButton.addEventListener("click", async () => {
+        concluirButton.disabled = true;
+        try {
+          await fetch(`/api/tasks/${tarefa.id}/concluir`, { method: "POST", headers: authHeaders() });
+          removerTarefaDaLista(item);
+        } catch {
+          concluirButton.disabled = false;
+        }
+      });
+
+      const cancelarButton = document.createElement("button");
+      cancelarButton.type = "button";
+      cancelarButton.className = "tarefa-cancelar";
+      cancelarButton.textContent = "Cancelar";
+      cancelarButton.addEventListener("click", async () => {
+        cancelarButton.disabled = true;
+        try {
+          await fetch(`/api/tasks/${tarefa.id}/cancelar`, { method: "POST", headers: authHeaders() });
+          removerTarefaDaLista(item);
+        } catch {
+          cancelarButton.disabled = false;
+        }
+      });
+
+      acoes.appendChild(concluirButton);
+      acoes.appendChild(cancelarButton);
+      item.appendChild(texto);
+      item.appendChild(acoes);
+      tarefasLista.appendChild(item);
+    }
+  } catch {
+    // tarefas são um extra — não impede o resto do app de funcionar sem elas
+  }
+}
+
+setInterval(() => {
+  if (!dashboard.hidden) loadTarefas();
+}, TAREFAS_POLL_MS);
 
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -642,10 +762,12 @@ function showTab(tab) {
   filesView.hidden = tab !== "files";
   cameraView.hidden = tab !== "camera";
   lembretesView.hidden = tab !== "lembretes";
+  tarefasView.hidden = tab !== "tarefas";
   tabChatButton.classList.toggle("tab-active", tab === "chat");
   tabFilesButton.classList.toggle("tab-active", tab === "files");
   tabCameraButton.classList.toggle("tab-active", tab === "camera");
   tabLembretesButton.classList.toggle("tab-active", tab === "lembretes");
+  tabTarefasButton.classList.toggle("tab-active", tab === "tarefas");
 
   if (tab === "files" && filesList.innerHTML === "") {
     loadFiles(currentFilesPath);
@@ -653,6 +775,10 @@ function showTab(tab) {
 
   if (tab === "lembretes") {
     loadLembretes();
+  }
+
+  if (tab === "tarefas") {
+    loadTarefas();
   }
 
   if (tab === "camera") {
@@ -666,5 +792,6 @@ tabChatButton.addEventListener("click", () => showTab("chat"));
 tabFilesButton.addEventListener("click", () => showTab("files"));
 tabCameraButton.addEventListener("click", () => showTab("camera"));
 tabLembretesButton.addEventListener("click", () => showTab("lembretes"));
+tabTarefasButton.addEventListener("click", () => showTab("tarefas"));
 
 checkSession();

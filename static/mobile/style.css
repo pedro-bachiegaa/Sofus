@@ -379,6 +379,67 @@ button:disabled {
   font-size: 0.8rem;
 }
 
+/* ── Tarefas (tasks.py — Task Manager) ───────────────────────────
+   Mesmo visual de Lembretes de propósito (mesma família de item de
+   lista), só que com prazo/recorrência/evento em vez de horário simples,
+   e dois botões (Concluir/Cancelar) em vez de um "Ok" único. */
+
+#tarefas-lista {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.tarefa-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem 0.9rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--text-dim);
+  border-radius: 0.65rem;
+}
+
+.tarefa-texto {
+  flex: 1;
+  min-width: 0;
+}
+
+.tarefa-texto .quando {
+  display: block;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  margin-bottom: 0.15rem;
+}
+
+.tarefa-texto .conteudo {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.tarefa-acoes {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.tarefa-concluir,
+.tarefa-cancelar {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.75rem;
+}
+
+.tarefa-cancelar {
+  background: none;
+  border: 1px solid var(--line);
+  color: var(--text-dim);
+}
+
 /* ── Abas ──────────────────────────────────────────────────── */
 
 .tabs {
@@ -527,6 +588,10 @@ button:disabled {
 }
 
 #lembretes-view {
+  margin-bottom: 0.85rem;
+}
+
+#tarefas-view {
   margin-bottom: 0.85rem;
 }
 

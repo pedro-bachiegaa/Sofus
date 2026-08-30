@@ -51,9 +51,30 @@ DIAS_SEMANA = {
 }
 
 _VERBO_LEMBRAR = re.compile(r"\b(me\s+)?lembr\w*\b", re.IGNORECASE)
-_DAQUI_A = re.compile(r"\bdaqui\s+a\s+(\d+)\s*(minuto|min|hora|dia)s?\b", re.IGNORECASE)
-_DEPOIS_DE_AMANHA = re.compile(r"\bdepois\s+de\s+amanh[ãa]\b", re.IGNORECASE)
-_AMANHA = re.compile(r"\bamanh[ãa]\b", re.IGNORECASE)
+# "a" opcional e número por extenso aceito além de dígito — visto ao vivo
+# por voz (ditado, não digitado): "daqui um minuto" (sem o "a", número
+# escrito por extenso) não batia aqui e caía sem gatilho nenhum pro
+# Ollama, que inventava uma resposta em vez de criar o lembrete de
+# verdade. Só os números pequenos mais comuns num pedido desses (1-10) —
+# ninguém fala "daqui trinta e sete minutos" por extenso na prática.
+_NUMEROS_POR_EXTENSO = {
+    "um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "três": 3, "quatro": 4,
+    "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10,
+}
+_DAQUI_A = re.compile(
+    r"\bdaqui\s+(?:a\s+)?(\d+|um|uma|dois|duas|tr[êe]s|quatro|cinco|seis|sete|oito|nove|dez)"
+    r"\s*(minuto|min|hora|dia)s?\b",
+    re.IGNORECASE,
+)
+# "a\s?manh[ãa]" (não só "amanh[ãa]") de propósito — visto ao vivo (por
+# voz, mais de uma vez) o Whisper transcrevendo "amanhã" como duas
+# palavras separadas, "a manhã" — sem essa tolerância o pedido perdia a
+# data e virava lixo silenciosamente. Continua exigindo o "a" na frente
+# (não casa "manhã" sozinho) pra não colidir com o uso comum da palavra
+# como período do dia (ver _PERIODO_DIA logo abaixo, ex: "lembra manhã
+# de ligar" nunca teve esse sentido de qualquer forma, mas ainda assim).
+_DEPOIS_DE_AMANHA = re.compile(r"\bdepois\s+de\s+(?:a\s?)?manh[ãa]\b", re.IGNORECASE)
+_AMANHA = re.compile(r"\ba\s?manh[ãa]\b", re.IGNORECASE)
 _HOJE = re.compile(r"\bhoje\b", re.IGNORECASE)
 _DIA_SEMANA = re.compile(
     r"\b(domingo|segunda(?:-feira)?|ter[çc]a(?:-feira)?|quarta(?:-feira)?|"
@@ -132,7 +153,8 @@ def interpretar_pedido(texto: str, agora: datetime | None = None):
 
     m = _DAQUI_A.search(restante)
     if m:
-        quantidade = int(m.group(1))
+        bruto = m.group(1).lower()
+        quantidade = int(bruto) if bruto.isdigit() else _NUMEROS_POR_EXTENSO[bruto]
         unidade = m.group(2).lower()
         if unidade.startswith("min"):
             delta = timedelta(minutes=quantidade)

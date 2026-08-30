@@ -66,9 +66,17 @@ from vingadores import (
 )
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
 from tasks import (
+    eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
+    eh_pedido_de_criar_task_evento,
+    eh_pedido_de_evento_usuario,
+    eh_pedido_de_lembrete_diario,
     eh_pedido_de_listar_tasks,
+    resolver_cancelar_task,
     resolver_criar_task,
+    resolver_criar_task_evento,
+    resolver_evento_usuario,
+    resolver_lembrete_diario,
     resolver_listar_tasks,
 )
 from tarefas_pessoais import (
@@ -488,6 +496,27 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     # verdade (visto ao vivo: "Marca o episódio 11..." pelo celular
     # respondeu que tinha marcado "no Sala do Futuro", um recurso nem
     # relacionado, e nada foi gravado).
+    # Tarefa por EVENTO (tasks.py) checada ANTES do lembrete comum: "amanhã
+    # quando eu chegar em casa, me lembre de X" também tem "amanhã" +
+    # "lembre" e seria engolida pelo lembrete comum (interpretaria "amanhã
+    # às 9h" e perderia o gatilho de evento) se checado depois dele.
+    if eh_pedido_de_criar_task_evento(user_message):
+        resposta_task = resolver_criar_task_evento(user_message, source="mobile")
+        full_reply_parts.append(resposta_task)
+        yield ("text", resposta_task)
+        save_message("assistant", resposta_task)
+        return
+
+    # "Me lembre DE X" sem nenhuma data/hora vira tarefa recorrente diária
+    # (ver tasks.py) — "lembra QUE X" (fato pra memória) continua de fora
+    # de propósito, o próprio parser já se protege pra isso.
+    if eh_pedido_de_lembrete_diario(user_message):
+        resposta_diario = resolver_lembrete_diario(user_message, source="mobile")
+        full_reply_parts.append(resposta_diario)
+        yield ("text", resposta_diario)
+        save_message("assistant", resposta_diario)
+        return
+
     if eh_pedido_de_lembrete(user_message):
         resposta_lembrete = resolver_lembrete(user_message)
         full_reply_parts.append(resposta_lembrete)
@@ -575,7 +604,8 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     # ANTES de tarefas_pessoais (lista sem prazo): "adiciona uma tarefa de
     # X amanhã às 19h" bate no verbo+substantivo das duas, mas só aqui a
     # data é entendida — se tarefas_pessoais checasse primeiro, o prazo
-    # seria descartado silenciosamente.
+    # seria descartado silenciosamente. (Tarefa por EVENTO já foi checada
+    # mais acima, antes do lembrete comum.)
     if eh_pedido_de_criar_task(user_message):
         resposta_task = resolver_criar_task(user_message, source="mobile")
         full_reply_parts.append(resposta_task)
@@ -588,6 +618,24 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         full_reply_parts.append(resposta_task)
         yield ("text", resposta_task)
         save_message("assistant", resposta_task)
+        return
+
+    if eh_pedido_de_cancelar_task(user_message):
+        resposta_task = resolver_cancelar_task(user_message)
+        full_reply_parts.append(resposta_task)
+        yield ("text", resposta_task)
+        save_message("assistant", resposta_task)
+        return
+
+    # "Cheguei"/"saí de X" — dispara tarefa(s) por evento esperando esse
+    # gatilho (ver tasks.resolver_evento_usuario). Sempre devolve alguma
+    # frase quando o gatilho bate (mesmo sem tarefa pendente), então pode
+    # interceptar e retornar sem medo de deixar o mobile mudo.
+    if eh_pedido_de_evento_usuario(user_message):
+        resposta_evento = resolver_evento_usuario(user_message)
+        full_reply_parts.append(resposta_evento)
+        yield ("text", resposta_evento)
+        save_message("assistant", resposta_evento)
         return
 
     if eh_pedido_de_adicionar_tarefa(user_message):

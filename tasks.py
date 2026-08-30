@@ -31,6 +31,7 @@ from __future__ import annotations
 import calendar
 import json
 import re
+import unicodedata
 from datetime import datetime, timedelta
 
 from db import (
@@ -44,9 +45,10 @@ from db import (
     marcar_task_executando,
     marcar_task_falhou,
     obter_task,
+    tasks_aguardando_evento,
     tasks_vencidas,
 )
-from lembretes import DIAS_SEMANA, interpretar_pedido
+from lembretes import DIAS_SEMANA, interpretar_pedido, resolver_referencia_de_dia
 from tarefas import variar
 
 _NOMES_DIA_SEMANA = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
@@ -267,6 +269,65 @@ def resolver_criar_task(texto: str, source: str = "chat") -> str:
     )
 
 
+# ── Lembrete diário implícito ("me lembre de tirar o lixo", sem data) ────
+# Decidido com o Pedro: "me lembre DE/PRA/PARA X" sem NENHUMA data/hora
+# reconhecida não é um pedido incompleto — é pra virar recorrente diária,
+# começando já, até ele cancelar (mesma máquina de recorrência de
+# resolver_criar_task, só que devolvendo o conteúdo direto tocando na
+# criação, sem esperar horário nenhum). Conector "que" ("lembra QUE eu
+# trabalho tal lugar") é diferente de propósito — isso é um FATO pra
+# memória (memory.py, via tool-calling do Ollama), não uma ação recorrente,
+# então _CONECTOR_ACAO_DIARIA só aceita de/pra/para, nunca "que".
+_VERBO_LEMBRAR_DIARIO = re.compile(r"\b(me\s+)?lembr\w*\b", re.IGNORECASE)
+_CONECTOR_ACAO_DIARIA = re.compile(r"^\s*(de|pra|para)\s+", re.IGNORECASE)
+
+
+def interpretar_pedido_de_lembrete_diario(texto: str, agora: datetime | None = None) -> str | None:
+    """Devolve o título ou None se: não tiver o verbo lembrar, JÁ tiver
+    uma data/hora reconhecida (isso é lembretes.py normal, não aqui), ou
+    o que vem logo depois do verbo não for "de/pra/para" (frase com "que"
+    é fato pra memória, não ação — ou simplesmente não bate um padrão
+    reconhecido)."""
+    agora = agora or datetime.now()
+
+    if not _VERBO_LEMBRAR_DIARIO.search(texto):
+        return None
+    if interpretar_pedido(texto, agora) is not None:
+        return None  # já tem data/hora — fluxo normal de lembretes.py cuida disso
+
+    sem_verbo = _VERBO_LEMBRAR_DIARIO.sub("", texto, count=1).strip(" ,.")
+    m = _CONECTOR_ACAO_DIARIA.match(sem_verbo)
+    if not m:
+        return None
+
+    titulo = re.sub(r"\s{2,}", " ", sem_verbo[m.end() :]).strip(" .,")
+    return titulo or None
+
+
+def eh_pedido_de_lembrete_diario(texto: str) -> bool:
+    return interpretar_pedido_de_lembrete_diario(texto) is not None
+
+
+def resolver_lembrete_diario(texto: str, source: str = "chat") -> str:
+    titulo = interpretar_pedido_de_lembrete_diario(texto)
+    if titulo is None:
+        return "Não entendi o que devo lembrar."
+
+    agora = datetime.now()
+    recorrencia = {"tipo": "diaria"}
+    task_id = _criar_task_db(
+        title=titulo,
+        due_at=agora.isoformat(),  # já vencida de propósito — dispara no próximo tick do scheduler
+        recurrence=json.dumps(recorrencia),
+        source=source,
+    )
+    return variar(
+        f"Tarefa #{task_id} criada: {titulo}, todo dia a partir de agora (cancela quando quiser).",
+        f"Beleza, tarefa #{task_id} — {titulo}, todo dia a partir de agora até você cancelar.",
+        f"Anotado: tarefa #{task_id} ({titulo}), vou lembrar todo dia a partir de agora.",
+    )
+
+
 # ── Listar tarefas agendadas (chat) ──────────────────────────────────────
 # Exige "tarefa(s)" + "agendada(s)" junto — só "tarefa" sozinho já é
 # usado por tarefas_pessoais.py (lista sem prazo) pra listar/adicionar/
@@ -289,12 +350,252 @@ def resolver_listar_tasks() -> str:
         return "Você não tem nenhuma tarefa agendada."
     linhas = []
     for t in ativas:
-        quando = datetime.fromisoformat(t["due_at"])
-        recorrencia = json.loads(t["recurrence"]) if t["recurrence"] else None
-        linhas.append(f"#{t['id']} {t['title']} — {_formatar_quando(quando)}{_formatar_recorrencia(recorrencia)}")
+        if t.get("trigger_type") == "event":
+            dados = json.loads(t["trigger_data"] or "{}")
+            gatilho = _formatar_gatilho_evento(
+                dados.get("evento", "chegada"), dados.get("local", "casa"), datetime.fromisoformat(t["due_at"])
+            )
+            linhas.append(f"#{t['id']} {t['title']} — {gatilho}")
+        else:
+            quando = datetime.fromisoformat(t["due_at"])
+            recorrencia = json.loads(t["recurrence"]) if t["recurrence"] else None
+            linhas.append(
+                f"#{t['id']} {t['title']} — {_formatar_quando(quando)}{_formatar_recorrencia(recorrencia)}"
+            )
     if len(linhas) == 1:
         return f"Você tem 1 tarefa agendada: {linhas[0]}."
     return f"Você tem {len(linhas)} tarefas agendadas:\n" + "\n".join(linhas)
+
+
+# ── Cancelar tarefa (chat) ────────────────────────────────────────────────
+# Exige "tarefa" + um número junto do verbo de cancelar — sem isso ia
+# colidir com tarefas_pessoais.py (que cancela/conclui por TÍTULO, não por
+# número, e usa "concluir"/"terminei", verbos diferentes destes).
+_GATILHO_CANCELAR_TASK = re.compile(
+    r"\b(?:cancela|cancelar|cancele|apaga|apagar|apague|remove|remover|remova|"
+    r"exclui|excluir|exclua|deleta|deletar|delete)\b"
+    r"\s+(?:a\s+|essa\s+|aquela\s+)?tarefa\b\s*(?:agendada\s*)?(?:n[uú]mero\s+|#)?(\d+)",
+    re.IGNORECASE,
+)
+
+
+def interpretar_pedido_de_cancelar_task(texto: str) -> int | None:
+    m = _GATILHO_CANCELAR_TASK.search(texto)
+    return int(m.group(1)) if m else None
+
+
+def eh_pedido_de_cancelar_task(texto: str) -> bool:
+    return interpretar_pedido_de_cancelar_task(texto) is not None
+
+
+def resolver_cancelar_task(texto: str) -> str:
+    task_id = interpretar_pedido_de_cancelar_task(texto)
+    if task_id is None:
+        return "Não entendi qual tarefa cancelar — diz o número, tipo 'cancela a tarefa 5'."
+    return cancelar_task(task_id)
+
+
+# ── Tarefas por EVENTO ("quando eu chegar em casa...") ──────────────────
+# Diferente do resto do módulo (gatilho = horário): aqui o gatilho é o
+# usuário dizendo "cheguei"/"saí" depois. due_at continua existindo no
+# schema (NOT NULL) mas vira só "não antes de" — usado pra "amanhã quando
+# eu chegar em casa..." não disparar hoje — quem checa de verdade é
+# resolver_evento_usuario, nunca o polling de tasks_vencidas (que já
+# ignora trigger_type='event', ver db.py).
+# Prefixos de local SEPARADOS por evento de propósito — "de/do/da" só faz
+# sentido depois de "sair" ("sair DE casa", "sair DO trabalho"; "chegar
+# DE" não é local nenhum em português, é outra coisa: "cheguei DE viagem").
+# Visto ao vivo um bug real por causa disso: usando "de/do/da" também
+# depois de "chegar", "quando eu chegar DE colocar autorização na mochila"
+# (a intenção era "quando eu chegar [em casa], [de] colocar a autorização
+# na mochila" — SEM local nenhum, "de colocar..." é o CONTEÚDO do lembrete)
+# casava "colocar" como se fosse o LOCAL, virando lixo. Por isso o local
+# depois de "chegar" é OPCIONAL (sem ele, assume "casa" — mesmo padrão já
+# usado em _GATILHO_CHEGADA) e só aceita em/no/na/à/ao, nunca de/do/da.
+# "eu" opcional de propósito — visto ao vivo o Whisper transcrevendo
+# "quando chegar em casa" (sem o "eu", construção válida em português com
+# sujeito implícito) e o gatilho não bater por causa disso, caindo no
+# lembrete comum de horário fixo (virou "às 09:00" em vez de esperar o
+# evento de chegada de verdade).
+_GATILHO_EVENTO_CRIAR = re.compile(
+    r"\b(quando|sempre\s+que|toda\s+vez\s+que)\s+(?:eu\s+)?"
+    r"(?:(chegar)(?:\s+(?:em|no|na|à|ao)\s+([a-zà-ú]+))?"
+    r"|(sair)\s+(?:de|do|da)\s+([a-zà-ú]+))",
+    re.IGNORECASE,
+)
+# "chegue"/"chegou" além de "cheguei" de propósito — visto ao vivo o
+# Whisper transcrevendo "Sofos, cheguei" como "Sofos, chegue" (dito por
+# voz, ver escuta contínua em widget.py): "cheguei" é fácil de confundir
+# nesse ditongo, então aceita as variações mais comuns em vez de exigir a
+# forma verbal exata. Mesma ideia pro "saí"/"saiu" de _GATILHO_SAIDA.
+_GATILHO_CHEGADA = re.compile(r"\bcheg(?:uei|ue|ou)\b(?:\s+(?:em|no|na|à|ao)\s+([a-zà-ú]+))?", re.IGNORECASE)
+_GATILHO_SAIDA = re.compile(r"\bsa(?:í|i|iu)\b\s+(?:de|do|da)\s+([a-zà-ú]+)", re.IGNORECASE)
+
+_VERBO_LEMBRAR_EVENTO = re.compile(r"\b(me\s+)?lembr\w*\b", re.IGNORECASE)
+_CONECTOR_INICIAL_EVENTO = re.compile(r"^\s*(de|que|pra|para|sobre)\s+", re.IGNORECASE)
+
+
+def _normalizar_local(local: str | None) -> str:
+    """casa/trabalho/escola/etc — minúsculo e sem acento, pra "em casa" e
+    "cheguei em casa" combinarem mesmo com sotaque de digitação diferente.
+    Sem local dito, assume "casa" (o caso mais comum: "Sofos, cheguei")."""
+    local = (local or "casa").strip().lower()
+    return unicodedata.normalize("NFKD", local).encode("ascii", "ignore").decode("ascii")
+
+
+def _limpar_conteudo_evento(restante: str) -> str:
+    sem_verbo = _VERBO_LEMBRAR_EVENTO.sub("", restante, count=1).strip(" ,.")
+    sem_conector = _CONECTOR_INICIAL_EVENTO.sub("", sem_verbo).strip()
+    return re.sub(r"\s{2,}", " ", sem_conector).strip(" .,")
+
+
+def _formatar_nao_antes(nao_antes: datetime) -> str:
+    """Sufixo tipo " a partir de amanhã" — vazio se `nao_antes` já é
+    hoje ou passado (ou seja, o evento vale a qualquer momento, sem
+    precisar avisar nada). Existe pra corrigir um problema real de
+    transparência: "amanhã quando eu chegar em casa..." já ERA respeitado
+    de verdade (due_at some ficava com a data certa), mas a confirmação
+    nunca dizia isso — o usuário não tinha como saber pela resposta se o
+    "amanhã" tinha sido entendido ou ignorado."""
+    hoje = datetime.now().date()
+    if nao_antes.date() <= hoje:
+        return ""
+    if nao_antes.date() == hoje + timedelta(days=1):
+        return " a partir de amanhã"
+    return f" a partir de {_NOMES_DIA_SEMANA[nao_antes.weekday()]} ({nao_antes.strftime('%d/%m')})"
+
+
+def _formatar_gatilho_evento(evento: str, local: str, nao_antes: datetime | None = None) -> str:
+    gatilho = f"quando você chegar em {local}" if evento == "chegada" else f"quando você sair de {local}"
+    if nao_antes is not None:
+        gatilho += _formatar_nao_antes(nao_antes)
+    return gatilho
+
+
+def interpretar_pedido_de_task_evento(texto: str, agora: datetime | None = None):
+    """Extrai (titulo, evento, local, nao_antes, prioridade, recorrente) de
+    um pedido tipo 'quando eu chegar em casa, me lembre de X' ou 'sempre
+    que eu sair do trabalho, me lembre de Y'. None se não achar o gatilho
+    ou não sobrar título nenhum depois de tirar o gatilho."""
+    agora = agora or datetime.now()
+
+    m = _GATILHO_EVENTO_CRIAR.search(texto)
+    if not m:
+        return None
+    recorrente = m.group(1).lower() != "quando"
+    if m.group(2):  # ramo "chegar" — local opcional, grupo 3
+        evento = "chegada"
+        local = _normalizar_local(m.group(3))
+    else:  # ramo "sair" — local obrigatório, grupo 5
+        evento = "saida"
+        local = _normalizar_local(m.group(5))
+    restante = _remover_trecho(texto, m)
+
+    prioridade, restante = _extrair_prioridade(restante)
+
+    ref = resolver_referencia_de_dia(restante, agora)
+    if ref is not None:
+        data, restante = ref
+        nao_antes = datetime.combine(data, datetime.min.time())
+    else:
+        nao_antes = agora
+
+    titulo = _limpar_conteudo_evento(restante)
+    if not titulo:
+        return None
+    return titulo, evento, local, nao_antes, prioridade, recorrente
+
+
+def eh_pedido_de_criar_task_evento(texto: str) -> bool:
+    return interpretar_pedido_de_task_evento(texto) is not None
+
+
+def resolver_criar_task_evento(texto: str, source: str = "chat") -> str:
+    resultado = interpretar_pedido_de_task_evento(texto)
+    if resultado is None:
+        return "Não entendi o que lembrar nem o evento — tenta algo tipo 'quando eu chegar em casa, me lembre de X'."
+    titulo, evento, local, nao_antes, prioridade, recorrente = resultado
+
+    trigger_data = json.dumps({"evento": evento, "local": local, "recorrente": recorrente})
+    task_id = _criar_task_db(
+        title=titulo,
+        due_at=nao_antes.isoformat(),
+        priority=prioridade,
+        source=source,
+        trigger_type="event",
+        trigger_data=trigger_data,
+    )
+    gatilho_desc = _formatar_gatilho_evento(evento, local, nao_antes)
+    return variar(
+        f"Tarefa #{task_id} criada: {titulo}, {gatilho_desc}.",
+        f"Beleza, tarefa #{task_id} — {titulo}, {gatilho_desc}.",
+        f"Anotado: tarefa #{task_id} ({titulo}) {gatilho_desc}.",
+    )
+
+
+def interpretar_evento_usuario(texto: str) -> tuple[str, str] | None:
+    """"Cheguei"/"cheguei em casa"/"saí do trabalho" — devolve (evento,
+    local) ou None se a frase não for um gatilho de evento reconhecido."""
+    m = _GATILHO_CHEGADA.search(texto)
+    if m:
+        return "chegada", _normalizar_local(m.group(1))
+    m = _GATILHO_SAIDA.search(texto)
+    if m:
+        return "saida", _normalizar_local(m.group(1))
+    return None
+
+
+def eh_pedido_de_evento_usuario(texto: str) -> bool:
+    return interpretar_evento_usuario(texto) is not None
+
+
+def _combina_evento(task: dict, evento: str, local: str) -> bool:
+    dados = json.loads(task["trigger_data"] or "{}")
+    return dados.get("evento") == evento and dados.get("local") == local
+
+
+def resolver_evento_usuario(texto: str) -> str | None:
+    """Chamado quando o usuário diz "cheguei"/"saí de X" — dispara toda
+    tarefa por evento esperando esse evento+local, notifica e marca
+    completed (ou volta a esperar, se `recorrente`). Só devolve None se a
+    frase nem for um gatilho de evento — uma vez que o gatilho bateu,
+    SEMPRE devolve alguma frase (mesmo sem tarefa pendente), pra quem
+    chama (widget/mobile) nunca ficar mudo depois de interceptar a
+    mensagem."""
+    resultado = interpretar_evento_usuario(texto)
+    if resultado is None:
+        return None
+    evento, local = resultado
+
+    saudacao = "Bem-vindo de volta!" if evento == "chegada" else "Até mais!"
+
+    agora = datetime.now()
+    candidatas = [
+        t for t in tasks_aguardando_evento(agora.isoformat()) if _combina_evento(t, evento, local)
+    ]
+    if not candidatas:
+        return saudacao
+
+    titulos = []
+    for task in candidatas:
+        marcar_task_executando(task["id"])
+        try:
+            _notificar_desktop(task)
+        except Exception as exc:
+            marcar_task_falhou(task["id"], str(exc))
+            continue
+        dados = json.loads(task["trigger_data"] or "{}")
+        if dados.get("recorrente"):
+            marcar_task_agendada_de_novo(task["id"], task["due_at"])
+        else:
+            marcar_task_concluida(task["id"], agora.isoformat())
+        titulos.append(task["title"])
+
+    if not titulos:
+        return saudacao
+    if len(titulos) == 1:
+        return f"{saudacao} Você pediu pra eu te lembrar: {titulos[0]}."
+    return f"{saudacao} Você pediu pra eu te lembrar de:\n" + "\n".join(f"- {t}" for t in titulos)
 
 
 # ── API (uso programático — widget/mobile/testes) ────────────────────────

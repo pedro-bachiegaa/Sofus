@@ -20,6 +20,7 @@ from db import (
     init_db,
     init_downloads_db,
     listar_lembretes_pendentes,
+    listar_tasks_ativas,
     log_access,
     salvar_subscription_push,
     save_message,
@@ -28,6 +29,7 @@ from files import list_files_entries, resolve_path
 from knowledge import count_knowledge_chunks, init_knowledge_db
 from llm_client import is_model_online, stream_reply
 from memory import remember_fact
+from tasks import cancelar_task, concluir_task_manualmente
 from tts import synthesize_speech
 from webcam import (
     WebcamIndisponivelError,
@@ -165,6 +167,28 @@ def lembretes_pendentes(_: None = Depends(require_auth)) -> list[dict]:
 def lembretes_confirmar(lembrete_id: int, _: None = Depends(require_auth)) -> dict:
     confirmar_lembrete_mobile(lembrete_id)
     return {"status": "ok"}
+
+
+@app.get("/api/tasks/ativas")
+def tasks_ativas(_: None = Depends(require_auth)) -> list[dict]:
+    """Tarefas do Task Manager (tasks.py) ainda pendentes/agendadas —
+    com prazo, recorrentes e por evento ("quando eu chegar em casa...")
+    juntas. Devolve os campos crus (due_at, recurrence, trigger_type,
+    trigger_data) e deixa o front-end (main.js) formatar pra exibição,
+    mesmo padrão já usado pra /api/lembretes/pendentes."""
+    return listar_tasks_ativas()
+
+
+@app.post("/api/tasks/{task_id}/concluir")
+def tasks_concluir(task_id: int, _: None = Depends(require_auth)) -> dict:
+    mensagem = concluir_task_manualmente(task_id)
+    return {"status": "ok", "mensagem": mensagem}
+
+
+@app.post("/api/tasks/{task_id}/cancelar")
+def tasks_cancelar(task_id: int, _: None = Depends(require_auth)) -> dict:
+    mensagem = cancelar_task(task_id)
+    return {"status": "ok", "mensagem": mensagem}
 
 
 @app.get("/api/push/vapid-public-key")

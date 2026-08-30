@@ -338,6 +338,19 @@ canvas#core-canvas {
   background: var(--amber); color: var(--void); border-color: var(--amber);
   box-shadow: 0 0 14px rgba(255, 171, 61, 0.6);
 }
+/* Mic não é mais push-to-talk — o Sofos ouve sozinho o tempo todo (ver
+   static/widget/main.js setMuted / widget.py _loop_escuta_continua); este
+   estado só marca que o botão foi clicado pra DESLIGAR a escuta. */
+.icon-btn.mic.muted {
+  opacity: 0.45;
+  color: rgba(255, 96, 96, 0.9);
+  border-color: rgba(255, 96, 96, 0.45);
+}
+.icon-btn.mic.muted:hover {
+  background: rgba(255, 96, 96, 0.12);
+  border-color: rgba(255, 96, 96, 0.7);
+  color: rgba(255, 96, 96, 0.9);
+}
 
 .quick-row {
   display: flex;

@@ -87,6 +87,15 @@ function setBusy(busy) {
   micBtn.classList.toggle('listening', busy && currentBaseState === 'ouvindo');
 }
 
+// Mic não é mais push-to-talk — o Sofos ouve sozinho o tempo todo (ver
+// widget.py _loop_escuta_continua) e espera a palavra de ativação
+// "Sofos"/"Sofus". O botão só liga/desliga essa escuta (mute).
+function setMuted(mudo) {
+  micBtn.classList.toggle('muted', mudo);
+  micBtn.setAttribute('aria-pressed', mudo ? 'true' : 'false');
+  micBtn.title = mudo ? 'Microfone mutado — clique pra reativar' : 'Sofos ouvindo — diga "Sofos" — clique pra mutar';
+}
+
 // ── funções expostas pro Python chamar via window.evaluate_js(...) ──
 window.sofosSetState = setState;
 window.sofosSetDetail = setDetail;
@@ -94,6 +103,7 @@ window.sofosAddMessage = addMessage;
 window.sofosAddHistory = addHistory;
 window.sofosClear = clearAll;
 window.sofosSetBusy = setBusy;
+window.sofosSetMuted = setMuted;
 window.sofosStartAmp = startAmp;
 window.sofosStopAmp = stopAmp;
 
@@ -109,10 +119,10 @@ form.addEventListener('submit', (e) => {
   window.pywebview.api.enviar_texto(text);
 });
 
-// ── microfone -> Python (Python controla o estado ouvindo/processando/
-//    falando via sofosSetState — aqui só dispara a chamada) ──
+// ── microfone -> Python (só liga/desliga a escuta contínua — o Python já
+//    ouve sozinho o tempo todo, ver widget.py _loop_escuta_continua) ──
 micBtn.addEventListener('click', () => {
-  window.pywebview.api.iniciar_voz();
+  window.pywebview.api.alternar_mudo();
 });
 
 document.getElementById('qa-tela').addEventListener('click', () => {

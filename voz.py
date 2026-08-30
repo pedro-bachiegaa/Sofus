@@ -28,6 +28,7 @@
 
 import os
 import asyncio
+import contextlib
 import queue
 import re
 import tempfile
@@ -141,7 +142,7 @@ def _obter_modelo():
 
 # ── Funções de entrada (STT) ──────────────────────────────
 
-def gravar_audio(segundos: int = None) -> np.ndarray:
+def gravar_audio(segundos: int = None, duracao_maxima: float = None) -> np.ndarray:
     """
     Grava áudio do microfone.
 
@@ -149,14 +150,17 @@ def gravar_audio(segundos: int = None) -> np.ndarray:
         segundos → se passado, grava por essa duração fixa (comportamento
                     antigo). Se None (padrão), grava até detectar que a
                     pessoa parou de falar (silêncio), até no máximo
-                    DURACAO_MAXIMA segundos.
+                    DURACAO_MAXIMA segundos (ou `duracao_maxima`, se
+                    passado — usado pela escuta contínua pra usar uma
+                    janela bem mais curta que os 30s do push-to-talk).
 
     Retorna:
         Array numpy com os dados de áudio (float32, formato do Whisper)
     """
     if segundos is not None:
         return _gravar_duracao_fixa(segundos)
-    return _gravar_ate_silencio()
+    audio, _houve_fala = _gravar_ate_silencio(duracao_maxima)
+    return audio
 
 
 def _gravar_duracao_fixa(segundos: int) -> np.ndarray:
@@ -175,45 +179,83 @@ def _gravar_duracao_fixa(segundos: int) -> np.ndarray:
     return audio.flatten()  # transforma de [[val]] para [val]
 
 
-def _gravar_ate_silencio() -> np.ndarray:
+def _ler_ate_silencio(stream, duracao_maxima: float = None, espera_maxima: float = None) -> tuple[np.ndarray, bool]:
     """
-    Grava em chunks de 0.5s, medindo o volume (RMS) de cada um. Só começa
-    a contar silêncio DEPOIS de detectar que a pessoa falou algo — sem
-    isso, a pausa natural antes de começar a falar já derrubaria a
-    gravação. Para quando junta DURACAO_SILENCIO segundos de silêncio
-    seguidos após a fala, ou ao atingir DURACAO_MAXIMA (trava de
-    segurança).
-    """
-    _log("  🎤 Ouvindo... (fale seu comando)")
+    Lê de um sd.InputStream JÁ ABERTO (passado por quem chama) em chunks
+    de 0.5s, medindo o volume (RMS) de cada um. Só começa a contar
+    silêncio DEPOIS de detectar que a pessoa falou algo — sem isso, a
+    pausa natural antes de começar a falar já derrubaria a gravação. Para
+    quando junta DURACAO_SILENCIO segundos de silêncio seguidos após a
+    fala, ou ao atingir uma das travas de segurança:
 
+    `espera_maxima` — quanto tempo esperar a fala COMEÇAR antes de
+    desistir (nenhum chunk acima do limiar ainda). Usado pela escuta
+    contínua pra não ficar "gravando" por 30s inteiros só ouvindo
+    silêncio (ver ouvir_continuo_do_stream). Se não passado, usa o mesmo
+    valor de `duracao_maxima` — comportamento antigo do push-to-talk,
+    onde as duas travas eram uma coisa só.
+
+    `duracao_maxima` — depois que a fala JÁ COMEÇOU, quanto tempo no
+    total ainda é permitido gravar (padrão DURACAO_MAXIMA, 30s) — trava
+    de segurança contra ruído constante que nunca cala. Importante:
+    diferente de `espera_maxima`, essa trava só existe pra evitar gravar
+    pra sempre, não pra cortar frase no meio — foi visto ao vivo um
+    `espera_maxima` curto (6s) sendo usado como teto ÚNICO cortando o
+    usuário no meio de uma frase mais longa ("Sofos, me lembre amanhã
+    quando eu chegar de tirar o lixo" virou lixo truncado) — por isso as
+    duas travas existem separadas agora.
+
+    Devolve (audio, houve_fala) — quem chama decide se vale a pena
+    transcrever um trecho onde `houve_fala` nunca ficou True (ver
+    ouvir_continuo/ouvir_continuo_do_stream, que pulam o Whisper nesse
+    caso).
+    """
     duracao_chunk = 0.5
     tamanho_chunk = int(TAXA_AMOSTRAGEM * duracao_chunk)
     chunks_silencio_max = max(1, round(DURACAO_SILENCIO / duracao_chunk))
-    chunks_max = max(1, round(DURACAO_MAXIMA / duracao_chunk))
+    duracao_maxima_real = duracao_maxima if duracao_maxima is not None else DURACAO_MAXIMA
+    chunks_max = max(1, round(duracao_maxima_real / duracao_chunk))
+    chunks_espera_max = max(1, round((espera_maxima if espera_maxima is not None else duracao_maxima_real) / duracao_chunk))
 
     frames = []
     chunks_silencio = 0
     houve_fala = False
+    indice_chunk = 0
+    while True:
+        teto = chunks_max if houve_fala else chunks_espera_max
+        if indice_chunk >= teto:
+            break
 
-    with sd.InputStream(samplerate=TAXA_AMOSTRAGEM, channels=1, dtype="int16") as stream:
-        for _ in range(chunks_max):
-            chunk, _ = stream.read(tamanho_chunk)
-            frames.append(chunk)
+        chunk, _ = stream.read(tamanho_chunk)
+        frames.append(chunk)
+        indice_chunk += 1
 
-            rms = np.sqrt(np.mean(np.square(chunk.astype(np.float32))))
-            if rms >= LIMIAR_SILENCIO:
-                houve_fala = True
-                chunks_silencio = 0
-            elif houve_fala:
-                chunks_silencio += 1
-                if chunks_silencio >= chunks_silencio_max:
-                    break
+        rms = np.sqrt(np.mean(np.square(chunk.astype(np.float32))))
+        if rms >= LIMIAR_SILENCIO:
+            houve_fala = True
+            chunks_silencio = 0
+        elif houve_fala:
+            chunks_silencio += 1
+            if chunks_silencio >= chunks_silencio_max:
+                break
 
     _log("  ✓ Silêncio detectado, gravação concluída!" if houve_fala else "  ✓ Gravação concluída!")
 
     # int16 (-32768..32767) → float32 (-1.0..1.0), formato que o Whisper espera
     audio_int16 = np.concatenate(frames, axis=0).flatten()
-    return audio_int16.astype(np.float32) / 32768.0
+    audio = audio_int16.astype(np.float32) / 32768.0
+    return audio, houve_fala
+
+
+def _gravar_ate_silencio(duracao_maxima: float = None, espera_maxima: float = None) -> tuple[np.ndarray, bool]:
+    """Abre o mic, grava até silêncio (ver _ler_ate_silencio) e fecha —
+    usado pelo push-to-talk (gravar_audio/ouvir), onde abrir/fechar o
+    device uma vez por chamada não tem problema. A escuta contínua NÃO
+    usa isso — usa stream_continuo()/ouvir_continuo_do_stream, que mantêm
+    o device aberto entre um ciclo e outro (ver motivo lá)."""
+    _log("  🎤 Ouvindo... (fale seu comando)")
+    with sd.InputStream(samplerate=TAXA_AMOSTRAGEM, channels=1, dtype="int16") as stream:
+        return _ler_ate_silencio(stream, duracao_maxima, espera_maxima)
 
 
 def transcrever(audio: np.ndarray) -> str:
@@ -274,16 +316,98 @@ def ouvir(segundos: int = None) -> str:
     return transcrever(audio)
 
 
+def ouvir_continuo(espera_maxima: float = 6.0, duracao_maxima: float = None) -> str:
+    """Pra escuta ambiente (sempre ligada, ver widget.py
+    _loop_escuta_continua): só ESPERA a fala começar por `espera_maxima`
+    (padrão 6s, bem mais curto que os 30s do push-to-talk) — se não
+    detectar NENHUMA fala nesse tempo (silêncio/ruído de fundo, o caso
+    mais comum quando ninguém tá falando com o Sofos), nem chama o
+    Whisper, devolve "" na hora. Sem isso, escutar o dia inteiro rodaria
+    transcrição a cada poucos segundos só pra ouvir silêncio.
+
+    Uma vez que a fala JÁ COMEÇOU, porém, usa o mesmo teto generoso do
+    push-to-talk (`duracao_maxima`, padrão DURACAO_MAXIMA/30s) — não o
+    `espera_maxima` curto — pra não cortar o usuário no meio de uma frase
+    mais longa (bug visto ao vivo: um teto único de 6s truncava pedidos
+    tipo "Sofos, me lembre amanhã quando eu chegar de tirar o lixo" antes
+    da frase terminar)."""
+    audio, houve_fala = _gravar_ate_silencio(duracao_maxima=duracao_maxima, espera_maxima=espera_maxima)
+    if not houve_fala:
+        return ""
+    return transcrever(audio)
+
+
+@contextlib.contextmanager
+def stream_continuo():
+    """Abre o microfone UMA VEZ e mantém aberto pra escuta contínua (ver
+    widget.py _loop_escuta_continua) — passe o `stream` devolvido pra
+    ouvir_continuo_do_stream em cada ciclo, em vez de abrir/fechar o
+    device a cada chamada (era isso que ouvir_continuo/_gravar_ate_silencio
+    faziam antes). Visto ao vivo: abrir o device de novo a cada ciclo tem
+    um custo real (inicialização do driver de áudio) — o suficiente pra
+    criar uma lacuna real em que o Sofos simplesmente não estava gravando
+    nada, e o usuário falando bem nessa hora não era captado."""
+    with sd.InputStream(samplerate=TAXA_AMOSTRAGEM, channels=1, dtype="int16") as stream:
+        yield stream
+
+
+def ouvir_continuo_do_stream(stream, espera_maxima: float = 6.0, duracao_maxima: float = None) -> str:
+    """Igual ouvir_continuo, mas lê de um stream já aberto (ver
+    stream_continuo) em vez de abrir/fechar o device a cada chamada —
+    essa é a versão que a escuta contínua usa de verdade."""
+    _log("  🎤 Ouvindo... (fale seu comando)")
+    audio, houve_fala = _ler_ate_silencio(stream, duracao_maxima=duracao_maxima, espera_maxima=espera_maxima)
+    if not houve_fala:
+        return ""
+    return transcrever(audio)
+
+
+def descartar_audio_pendente(stream) -> None:
+    """Drena (sem transcrever) qualquer áudio que ficou acumulado no
+    buffer do stream contínuo enquanto ninguém estava lendo — usado pela
+    escuta contínua enquanto pausada (mutado, ou o Sofos falando/prestes a
+    falar, ver widget.py). Sem isso, o backlog gravado durante a pausa
+    (podendo incluir o próprio áudio do Sofos saindo pela caixa de som)
+    seria lido de uma vez quando a escuta voltasse, em vez de áudio
+    fresco."""
+    try:
+        disponivel = stream.read_available
+        if disponivel > 0:
+            stream.read(disponivel)
+    except Exception:
+        pass
+
+
 # ── Funções de saída (TTS) ────────────────────────────────
 
 _fila_falar = queue.Queue()
 _worker_fala_lock = threading.Lock()
 _worker_fala_rodando = False
 
+# Setado (na hora, síncrono, na mesma thread de quem chama falar()) assim
+# que uma fala é ENFILEIRADA, não só quando a thread de fala pega ela pra
+# tocar — usado pela escuta contínua do widget (widget.py) pra pausar o
+# mic o quanto antes. Sem isso existe uma corrida real (não só teórica,
+# já vista ao vivo): entre falar() ser chamado e a thread de fala
+# realmente pegar o item da fila e disparar o callback abaixo, pode passar
+# tempo suficiente (ex: primeira carga do modelo Piper, alguns segundos)
+# pra escuta contínua já ter voltado a gravar e captado o início do
+# próprio áudio do Sofos saindo pela caixa de som.
+_falando_ou_pendente = threading.Event()
+
 # Callback opcional pra quem quiser saber quando a fala começa/termina (ex:
 # widget.py, pra acender o estado "falando" do núcleo holográfico) — None
 # por padrão, não afeta ninguém que não chamar definir_callback_estado_fala.
 _callback_estado_fala = None
+
+
+def esta_falando_ou_pendente() -> bool:
+    """True desde o instante que falar() é chamado (mesmo antes do áudio
+    começar a tocar de verdade) até a fila de fala esvaziar de vez.
+    Diferente do callback de definir_callback_estado_fala (que só dispara
+    quando a thread de fala já pegou o item da fila): ver o comentário em
+    _falando_ou_pendente acima pra saber por que essa diferença importa."""
+    return _falando_ou_pendente.is_set()
 
 
 def definir_callback_estado_fala(callback) -> None:
@@ -323,6 +447,7 @@ def falar(texto: str, _pular_remocao_login: bool = False, velocidade: float = 1.
         alvo = _falar_edge
 
     _garantir_worker_fala()
+    _falando_ou_pendente.set()
     _fila_falar.put((texto, alvo, _pular_remocao_login, velocidade))
 
 
@@ -354,6 +479,12 @@ def _worker_fala():
             _log(f"  ✗ Erro ao falar: {e}")
         finally:
             _fila_falar.task_done()
+            # Só limpa se não sobrou mais nada na fila — outra fala pode
+            # já ter sido enfileirada enquanto esta tocava (ver docstring
+            # de falar()), e nesse caso ainda estamos "falando ou pendente"
+            # de verdade.
+            if _fila_falar.empty():
+                _falando_ou_pendente.clear()
             if _callback_estado_fala:
                 try:
                     _callback_estado_fala(False)

@@ -83,9 +83,17 @@ from vingadores import (
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
 from tasks import (
     checar_tasks_e_executar,
+    eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
+    eh_pedido_de_criar_task_evento,
+    eh_pedido_de_evento_usuario,
+    eh_pedido_de_lembrete_diario,
     eh_pedido_de_listar_tasks,
+    resolver_cancelar_task,
     resolver_criar_task,
+    resolver_criar_task_evento,
+    resolver_evento_usuario,
+    resolver_lembrete_diario,
     resolver_listar_tasks,
 )
 from tarefas_pessoais import (
@@ -136,6 +144,42 @@ MODELO_TAREFAS = os.getenv("OLLAMA_FILE_PLANNING_MODEL", "llama3.2:3b")
 
 # Voz ativada por padrão? Pode desligar pra resposta só em texto
 VOZ_ATIVADA = os.getenv("SOFOS_VOZ", "true").lower() == "true"
+
+# Escuta contínua (ver JanelaFlutuante._loop_escuta_continua): o mic fica
+# sempre ligado, ouvindo em janelas curtas, e só age quando reconhece a
+# palavra de ativação — sem isso, "Sofos"/"Sofus" nunca dispara nada e o
+# botão do mic vira só mudo/desmudo. ESCUTA_CONTINUA_JANELA é só o tempo
+# de ESPERA pela fala começar (bem menor que os 30s do push-to-talk de
+# propósito, pra reiniciar rápido em cima de silêncio puro — ver
+# voz.ouvir_continuo, que nem chama o Whisper nesse caso) — depois que a
+# fala já começou, a gravação em si usa o mesmo teto generoso do
+# push-to-talk (voz.DURACAO_MAXIMA/30s), não esse valor aqui, senão corta
+# frase longa no meio (bug visto ao vivo e corrigido em voz.py).
+ESCUTA_CONTINUA_ATIVADA = os.getenv("SOFOS_ESCUTA_CONTINUA", "true").lower() == "true"
+ESCUTA_CONTINUA_JANELA = float(os.getenv("SOFOS_ESCUTA_CONTINUA_JANELA", "6"))
+# Depois de reconhecer "Sofos"/"Sofus", quanto tempo o próximo trecho
+# ouvido ainda conta como continuação do mesmo pedido, sem precisar repetir
+# a palavra de ativação de novo (ex: "Sofos, cria uma tarefa..." — pausa —
+# "...pra amanhã às 10h" ainda cola no mesmo comando).
+VOZ_GRACE_SEGUNDOS = float(os.getenv("SOFOS_VOZ_GRACE_SEGUNDOS", "8"))
+# Quanto tempo depois do Sofos parar de falar a escuta contínua fica em
+# silêncio antes de voltar a gravar — evita ele se auto-ouvir pelo rabo do
+# próprio áudio ainda ecoando pelas caixas de som (mesma ideia do
+# POST_SPEECH_MUTE_MS já usado no HUD do navegador, static/main.js).
+VOZ_POS_FALA_MUDO_SEGUNDOS = float(os.getenv("SOFOS_VOZ_POS_FALA_MUDO_SEGUNDOS", "0.8"))
+
+# "sofos"/"sofus", mas também variações que o Whisper pode transcrever
+# (acento, "s" final comido) — s final opcional e vogal acentuada também
+# aceita. NÃO inclui "á" de propósito (colidiria com "sofá"/"sofás", muito
+# mais comum) nem outras vogais (colidiriam com "sofisticado", "sofrer"
+# etc — testado: \b já impede esses dois porque o resto da palavra
+# continua colado, sem fronteira, mas evitar palavras reais de propósito
+# ainda assim). "sofr[oóôu]s" — visto ao vivo o Whisper transcrevendo
+# "Sofos"/"Sofus" como "Sofros" (r extra) e essa tentativa não sendo
+# reconhecida — "s" final exigido nessa variante de propósito, pra não
+# colidir com "sofro"/"sofre" (verbo sofrer de verdade, sem "s" final na
+# 1ª/3ª pessoa; testado "sofres" também não bate por causa da vogal).
+_PADRAO_PALAVRA_ATIVACAO = re.compile(r"\b(?:sof[oóôu]s?|sofr[oóôu]s)\b", re.IGNORECASE)
 
 # ── Servidor remoto (acesso do celular via Tailscale) ───────
 # Não é ferramenta do llm_client.py de propósito: se você já está
@@ -587,8 +631,8 @@ class _PonteJS:
     def enviar_texto(self, texto: str):
         return self._janela.enviar_texto(texto)
 
-    def iniciar_voz(self):
-        return self._janela.iniciar_voz()
+    def alternar_mudo(self):
+        return self._janela.alternar_mudo()
 
     def ver_tela(self):
         return self._janela.ver_tela()
@@ -606,7 +650,7 @@ class _PonteJS:
 class JanelaFlutuante:
     """Dona de toda a lógica do Sofos. Ver _PonteJS logo acima — é ela,
     não esta classe, que vira js_api do pywebview. Os métodos SEM "_" na
-    frente aqui (enviar_texto, iniciar_voz, ver_tela, limpar, fechar,
+    frente aqui (enviar_texto, alternar_mudo, ver_tela, limpar, fechar,
     reiniciar_servidor, pronto) são a superfície espelhada pela ponte,
     chamada pelo JavaScript de static/widget/main.js via
     pywebview.api.<nome>; o resto é implementação interna, igual sempre
@@ -627,8 +671,18 @@ class JanelaFlutuante:
         self._historico_conversa: list[dict] = []
         init_knowledge_db()  # widget.py roda sozinho, sem passar pelo app.py
 
+        # Estado da escuta contínua (ver _loop_escuta_continua) —
+        # _voz_muda_ate existe pra ela nunca se auto-ouvir enquanto o
+        # Sofos tá com áudio saindo pelas caixas de som (a checagem "tá
+        # falando" em si usa voz.esta_falando_ou_pendente(), não um
+        # atributo local — ver comentário lá pro motivo).
+        self._voz_mutado = False
+        self._voz_muda_ate = 0.0
+
         import voz
         voz.definir_callback_estado_fala(self._callback_estado_fala)
+        if ESCUTA_CONTINUA_ATIVADA:
+            threading.Thread(target=self._loop_escuta_continua, daemon=True).start()
 
         largura_tela = win32api.GetSystemMetrics(0)  # SM_CXSCREEN
         pos_x = largura_tela - LARGURA_JANELA - MARGEM_TELA
@@ -667,6 +721,10 @@ class JanelaFlutuante:
     # de chamar de qualquer thread (pywebview cuida disso por dentro).
 
     def _callback_estado_fala(self, falando: bool):
+        if not falando:
+            # Janela de silêncio depois que o áudio termina de tocar —
+            # ver VOZ_POS_FALA_MUDO_SEGUNDOS acima.
+            self._voz_muda_ate = time.monotonic() + VOZ_POS_FALA_MUDO_SEGUNDOS
         if falando:
             self._js("sofosStartAmp(); sofosSetState('falando');")
         else:
@@ -726,8 +784,14 @@ class JanelaFlutuante:
             return
         self._processar_texto(texto)
 
-    def iniciar_voz(self):
-        threading.Thread(target=self._fluxo_voz, daemon=True).start()
+    def alternar_mudo(self):
+        """Botão do mic — não é mais push-to-talk (ver
+        _loop_escuta_continua, que já ouve sozinho), só liga/desliga a
+        escuta contínua."""
+        self._voz_mutado = not self._voz_mutado
+        self._js_call("sofosSetMuted", self._voz_mutado)
+        self._mostrar("sistema", f"Microfone {'mutado' if self._voz_mutado else 'ativado'}.\n")
+        return self._voz_mutado
 
     def ver_tela(self):
         self._mostrar("destaque", "Você: [capturando tela...]\n")
@@ -910,6 +974,36 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2d-ter: Tarefa por EVENTO (tasks.py) — "quando eu chegar
+        # em casa, me lembre de X" — checado ANTES do lembrete comum
+        # abaixo de propósito: "amanhã quando eu chegar em casa, lembre
+        # de X" também tem "amanhã" + "lembre", e o lembrete comum bateria
+        # primeiro (interpretaria "amanhã às 9h" e perderia o gatilho de
+        # evento) se checado depois.
+        if eh_pedido_de_criar_task_evento(texto):
+            threading.Thread(
+                target=self._executar_criar_task_evento,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
+        # ── Caso 2d-ter-b: Lembrete diário implícito (tasks.py) — "me
+        # lembre DE tirar o lixo" SEM nenhuma data/hora vira tarefa
+        # recorrente diária (decisão do Pedro: sem data = "todo dia até eu
+        # cancelar", não um pedido incompleto). Checado antes do lembrete
+        # comum, mas o próprio parser já se protege: só bate se NÃO tiver
+        # data/hora nenhuma (interpretar_pedido_de_task já cobre esse caso
+        # com data) e o conector for "de/pra/para" — "lembra QUE X" (fato
+        # pra memória) fica de fora de propósito, sem mudança nenhuma.
+        if eh_pedido_de_lembrete_diario(texto):
+            threading.Thread(
+                target=self._executar_lembrete_diario,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 2d-bis: Lembrete com horário ("lembra às 15h de X") ─
         # Só bate se achar um marcador de data/hora reconhecido (ver
         # lembretes.py) — "lembra que X" sem horário nenhum não entra
@@ -1003,6 +1097,9 @@ class JanelaFlutuante:
         # "adiciona uma tarefa de X amanhã às 19h" bate no verbo+substantivo
         # das duas, mas só aqui o prazo é entendido — checando tarefas_
         # pessoais primeiro, a data seria descartada silenciosamente.
+        # (Tarefa por EVENTO já foi checada mais acima, ANTES do lembrete
+        # com horário — "amanhã quando eu chegar em casa..." também tem
+        # "amanhã" e "lembre", e o lembrete comum bateria primeiro.)
         if eh_pedido_de_criar_task(texto):
             threading.Thread(
                 target=self._executar_criar_task,
@@ -1012,6 +1109,23 @@ class JanelaFlutuante:
             return
         if eh_pedido_de_listar_tasks(texto):
             threading.Thread(target=self._executar_listar_tasks, daemon=True).start()
+            return
+        if eh_pedido_de_cancelar_task(texto):
+            threading.Thread(
+                target=self._executar_cancelar_task,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+        # "Cheguei"/"saí de X" — dispara tarefa(s) por evento esperando
+        # esse gatilho (ver tasks.resolver_evento_usuario). Palavra bem
+        # específica, sem risco real de colidir com os outros gatilhos.
+        if eh_pedido_de_evento_usuario(texto):
+            threading.Thread(
+                target=self._executar_evento_usuario,
+                args=(texto,),
+                daemon=True,
+            ).start()
             return
 
         # ── Caso 2d-octies: Lista de tarefas sem prazo (tarefas_pessoais.py)
@@ -1135,33 +1249,91 @@ class JanelaFlutuante:
 
     # ── Chamadas aos módulos (em threads) ──────────────────
 
-    def _fluxo_voz(self):
-        """Ouve o microfone e processa o que foi dito."""
-        self._atualizar_status("🎤 Ouvindo... (fale agora!)")
-        self._desabilitar_botoes()
+    def _loop_escuta_continua(self):
+        """Escuta ambiente sempre ligada (ver ESCUTA_CONTINUA_ATIVADA,
+        iniciada em __init__) — grava em janelas curtas
+        (voz.ouvir_continuo_do_stream) e só age quando reconhece a
+        palavra de ativação "Sofos"/"Sofus" no início, ou dentro da janela
+        de graça logo depois de um pedido reconhecido (VOZ_GRACE_SEGUNDOS),
+        sem precisar repetir a palavra toda vez pra um pedido em duas
+        partes ("Sofos, cria uma tarefa" — pausa — "pra amanhã às 10h").
 
+        Mantém o microfone (voz.stream_continuo) ABERTO o tempo inteiro
+        entre um ciclo e outro, em vez de abrir/fechar o device a cada
+        ciclo — visto ao vivo que abrir de novo tem um custo real (driver
+        de áudio), grande o bastante pra criar uma lacuna onde o Sofos
+        simplesmente não gravava nada, e uma fala bem nessa hora se
+        perdia. Se o device cair (ex: fone USB desconectado), a thread
+        tenta reabrir sozinha em vez de morrer de vez.
+
+        Roda a vida inteira do processo numa thread própria. Pausa (não
+        termina, e drena o que ficou gravado no buffer nesse meio tempo —
+        ver voz.descartar_audio_pendente) enquanto o usuário mutou pelo
+        botão do mic (alternar_mudo) ou enquanto o Sofos tá com áudio
+        saindo pelas caixas de som + uma janela curta depois
+        (VOZ_POS_FALA_MUDO_SEGUNDOS) — evita ele se auto-ouvir pelo
+        próprio eco (ver _callback_estado_fala)."""
         try:
             import voz
-            texto = voz.ouvir()
-
-            if not texto:
-                self._mostrar("aviso", "Sofos: Não entendi. Tente novamente.\n\n")
-                self._atualizar_status("Pronto.")
-                return
-
-            # Mostra o que foi ouvido na tela
-            self._mostrar("destaque", f"Você (voz): {texto}\n")
-
-            # Processa o texto normalmente
-            self._processar_texto_interno(texto)
-
         except ImportError:
-            self._mostrar("erro", "Erro: instale faster-whisper e sounddevice\n\n")
-        except Exception as e:
-            self._mostrar("erro", f"Erro de voz: {e}\n\n")
-            print(f"Erro voz: {e}")
-        finally:
-            self._habilitar_botoes()
+            self._print_console("[voz] escuta contínua desligada: instale faster-whisper e sounddevice.")
+            return
+
+        grace_ate = 0.0
+        while True:
+            try:
+                with voz.stream_continuo() as stream:
+                    while True:
+                        if (
+                            self._voz_mutado
+                            or voz.esta_falando_ou_pendente()
+                            or time.monotonic() < self._voz_muda_ate
+                        ):
+                            voz.descartar_audio_pendente(stream)
+                            time.sleep(0.3)
+                            continue
+
+                        try:
+                            texto = voz.ouvir_continuo_do_stream(stream, espera_maxima=ESCUTA_CONTINUA_JANELA)
+                        except Exception as e:
+                            self._print_console(f"[voz] erro lendo a escuta contínua: {e}")
+                            time.sleep(1)
+                            continue
+
+                        if not texto or self._voz_mutado or voz.esta_falando_ou_pendente():
+                            continue  # nada dito, ou mutou/começou a falar durante a gravação
+
+                        agora = time.monotonic()
+                        m = _PADRAO_PALAVRA_ATIVACAO.search(texto)
+                        if m:
+                            resto = (texto[: m.start()] + " " + texto[m.end() :]).strip(" ,.")
+                        elif agora < grace_ate:
+                            resto = texto.strip()
+                        else:
+                            continue  # ninguém disse "Sofos" — não era pra gente
+
+                        grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
+                        if not resto:
+                            continue  # só disse "Sofos" sozinho — espera o pedido dentro da janela de graça
+
+                        self._mostrar("destaque", f"Você (voz): {resto}\n")
+                        self._desabilitar_botoes()
+                        try:
+                            self._processar_texto_interno(resto)
+                        except Exception as e:
+                            self._mostrar("erro", f"Erro de voz: {e}\n\n")
+                            self._print_console(f"[voz] erro ao processar comando: {e}")
+                        finally:
+                            self._habilitar_botoes()
+                            # Refaz a janela de graça a partir de quando a
+                            # resposta terminou de ser processada, não de
+                            # quando o áudio começou — senão um comando
+                            # longo de processar poderia sair da janela de
+                            # graça antes mesmo de terminar.
+                            grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
+            except Exception as e:
+                self._print_console(f"[voz] microfone da escuta contínua caiu, tentando reabrir: {e}")
+                time.sleep(2)
 
     def _processar_texto_interno(self, texto: str):
         """
@@ -1252,6 +1424,17 @@ class JanelaFlutuante:
             self._executar_galeria(texto)
             return
 
+        # Tarefa por EVENTO checada ANTES do lembrete comum, mesmo motivo
+        # da versão em thread acima: "amanhã quando eu chegar em casa,
+        # lembre de X" também bate no lembrete comum se checado primeiro.
+        if eh_pedido_de_criar_task_evento(texto):
+            self._executar_criar_task_evento(texto)
+            return
+
+        if eh_pedido_de_lembrete_diario(texto):
+            self._executar_lembrete_diario(texto)
+            return
+
         if eh_pedido_de_lembrete(texto):
             self._executar_lembrete(texto)
             return
@@ -1295,6 +1478,12 @@ class JanelaFlutuante:
             return
         if eh_pedido_de_listar_tasks(texto):
             self._executar_listar_tasks()
+            return
+        if eh_pedido_de_cancelar_task(texto):
+            self._executar_cancelar_task(texto)
+            return
+        if eh_pedido_de_evento_usuario(texto):
+            self._executar_evento_usuario(texto)
             return
 
         if eh_pedido_de_adicionar_tarefa(texto):
@@ -1981,6 +2170,71 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao listar tarefas agendadas: {e}\n\n")
             self._atualizar_status("Erro ao listar tarefas agendadas.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_cancelar_task(self, texto: str):
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_cancelar_task(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao cancelar tarefa: {e}\n\n")
+            self._atualizar_status("Erro ao cancelar tarefa.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_lembrete_diario(self, texto: str):
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_lembrete_diario(texto, source="widget")
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao criar lembrete diário: {e}\n\n")
+            self._atualizar_status("Erro ao criar lembrete diário.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_criar_task_evento(self, texto: str):
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_criar_task_evento(texto, source="widget")
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao criar tarefa por evento: {e}\n\n")
+            self._atualizar_status("Erro ao criar tarefa por evento.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_evento_usuario(self, texto: str):
+        """"Cheguei"/"saí de X" — resolver_evento_usuario devolve None
+        quando não há nenhuma tarefa esperando esse evento; nesse caso não
+        mostra nada de tarefa (só o "cheguei" seguiu seu fluxo normal de
+        chat antes disso, se existir)."""
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_evento_usuario(texto)
+            if resultado:
+                self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+                self._atualizar_status("Pronto.")
+                if VOZ_ATIVADA:
+                    import voz
+                    voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao checar tarefas por evento: {e}\n\n")
+            self._atualizar_status("Erro ao checar tarefas por evento.")
         finally:
             self._habilitar_botoes()
 
