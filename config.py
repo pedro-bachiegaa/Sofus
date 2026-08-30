@@ -104,3 +104,7 @@ NEXO_GOOGLE_EMAIL = os.getenv("NEXO_GOOGLE_EMAIL", "")
 # (só leitura) com a mesma conta de serviço do Nexo. A pessoal reaproveita
 # NEXO_GOOGLE_EMAIL (mesma conta); a do trabalho é separada.
 AGENDA_TRABALHO_EMAIL = os.getenv("AGENDA_TRABALHO_EMAIL", "")
+
+# Quanto antes de cada compromisso da agenda o Sofos cria um lembrete
+# automático (toast + push, ver agenda.py's sincronizar_lembretes_agenda).
+AGENDA_ANTECEDENCIA_MINUTOS = int(os.getenv("SOFOS_AGENDA_ANTECEDENCIA_MINUTOS", "15"))

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
-from config import AGENDA_TRABALHO_EMAIL, BASE_DIR, NEXO_GOOGLE_EMAIL
+from config import AGENDA_ANTECEDENCIA_MINUTOS, AGENDA_TRABALHO_EMAIL, BASE_DIR, NEXO_GOOGLE_EMAIL
 from lembretes import resolver_referencia_de_dia
 
 _CRED_PATH = BASE_DIR / "secrets" / "financas-firebase-adminsdk.json"
@@ -51,8 +51,7 @@ def _eventos_do_dia(calendar_id: str, dia) -> list[dict]:
     return resultado.get("items", [])
 
 
-def _formatar_evento(evento: dict) -> str:
-    inicio = evento.get("start", {})
+def _titulo_evento(evento: dict) -> str:
     titulo = evento.get("summary")
     if titulo is None:
         # Evento marcado como "Privado" no Calendar — o Google esconde o
@@ -61,6 +60,12 @@ def _formatar_evento(evento: dict) -> str:
         # Não tem workaround por API; "(sem título)" parecia bug, isso
         # aqui deixa claro que é escolha de privacidade do próprio evento.
         titulo = "compromisso privado" if evento.get("visibility") == "private" else "(sem título)"
+    return titulo
+
+
+def _formatar_evento(evento: dict) -> str:
+    inicio = evento.get("start", {})
+    titulo = _titulo_evento(evento)
     if "dateTime" in inicio:
         hora = datetime.fromisoformat(inicio["dateTime"]).strftime("%H:%M")
         return f"{hora}: {titulo}"
@@ -69,10 +74,11 @@ def _formatar_evento(evento: dict) -> str:
 
 def _eventos_do_dia_estruturados(dia) -> list[dict]:
     """Cada item: {"inicio": datetime com timezone (None se for evento de
-    dia inteiro, que não tem hora pra comparar), "texto": já formatado}.
-    `dia` é um date qualquer, não só hoje — base tanto pra listar o dia
-    inteiro quanto pra achar só o próximo que ainda não passou (quando
-    `dia` é hoje)."""
+    dia inteiro, que não tem hora pra comparar), "titulo": só o título
+    bruto (sem hora/rótulo), "texto": já formatado pra exibir}. `dia` é um
+    date qualquer, não só hoje — base tanto pra listar o dia inteiro
+    quanto pra achar só o próximo que ainda não passou (quando `dia` é
+    hoje) quanto pro lembrete automático antes de cada compromisso."""
     if not agenda_configurada():
         return []
     itens = []
@@ -86,8 +92,13 @@ def _eventos_do_dia_estruturados(dia) -> list[dict]:
         for ev in eventos:
             inicio_raw = ev.get("start", {}).get("dateTime")
             inicio = datetime.fromisoformat(inicio_raw) if inicio_raw else None
+            titulo = _titulo_evento(ev)
             texto = _formatar_evento(ev)
-            itens.append({"inicio": inicio, "texto": f"{texto} ({rotulo})" if rotulo else texto})
+            itens.append({
+                "inicio": inicio,
+                "titulo": f"{titulo} ({rotulo})" if rotulo else titulo,
+                "texto": f"{texto} ({rotulo})" if rotulo else texto,
+            })
     return itens
 
 
@@ -162,6 +173,36 @@ def resolver_proximo_compromisso() -> str:
     if proximo is None:
         return "Você não tem mais nenhum compromisso hoje."
     return f"Seu próximo compromisso é: {proximo}."
+
+
+def sincronizar_lembretes_agenda() -> None:
+    """Cria um lembrete comum (toast + push, ver lembretes.py) pra cada
+    compromisso de hoje que está entrando na janela de antecedência —
+    mesma ideia do financas.py's sincronizar_lembretes_contas_fixas,
+    reaproveitando o sistema de lembretes que já existe em vez de
+    inventar um segundo mecanismo de aviso. Chamado pela mesma thread de
+    fundo que já confere lembretes/contas fixas a cada minuto (ver
+    widget.py's _checar_lembretes). Eventos de dia inteiro (sem hora)
+    ficam de fora — não tem um "antes" bem definido pra eles."""
+    if not agenda_configurada():
+        return
+
+    from db import criar_lembrete, listar_lembretes_pendentes
+
+    agora = datetime.now().astimezone()
+    ja_lembrados = {l["texto"] for l in listar_lembretes_pendentes(limite=200)}
+
+    for evento in _eventos_de_hoje_estruturados():
+        inicio = evento["inicio"]
+        if inicio is None:
+            continue
+        gatilho = inicio - timedelta(minutes=AGENDA_ANTECEDENCIA_MINUTOS)
+        if not (gatilho <= agora < inicio):
+            continue
+        texto = evento["titulo"]
+        if texto in ja_lembrados:
+            continue  # já criado numa checagem anterior, não duplica
+        criar_lembrete(texto, agora.replace(tzinfo=None).isoformat())
 
 
 def resolver_compromisso_em_dia(texto: str) -> str:
