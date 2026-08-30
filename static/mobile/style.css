@@ -647,6 +647,24 @@ button:disabled {
   padding: 0;
 }
 
+.mic-button {
+  flex: none;
+  width: 3rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.mic-button svg {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+.mic-button.gravando {
+  background: var(--danger);
+  border-color: var(--danger);
+  animation: pulse-dot 1.1s ease-in-out infinite;
+}
+
 /* ── Animações ─────────────────────────────────────────────── */
 
 @keyframes pulse-dot {

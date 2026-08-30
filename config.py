@@ -108,3 +108,6 @@ AGENDA_TRABALHO_EMAIL = os.getenv("AGENDA_TRABALHO_EMAIL", "")
 # Quanto antes de cada compromisso da agenda o Sofos cria um lembrete
 # automático (toast + push, ver agenda.py's sincronizar_lembretes_agenda).
 AGENDA_ANTECEDENCIA_MINUTOS = int(os.getenv("SOFOS_AGENDA_ANTECEDENCIA_MINUTOS", "15"))
+
+# Cidade usada pra previsão do tempo (clima.py) — Open-Meteo, sem chave.
+SOFOS_CLIMA_CIDADE = os.getenv("SOFOS_CLIMA_CIDADE", "São Paulo, SP")

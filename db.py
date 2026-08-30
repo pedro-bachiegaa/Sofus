@@ -5,7 +5,14 @@ from config import DB_PATH
 
 
 def get_connection() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    # timeout=10: sem isso, o padrão do sqlite3 é falhar IMEDIATAMENTE com
+    # "database is locked" se outro processo tiver uma escrita em
+    # andamento no exato instante — real desde que o widget.py ganhou uma
+    # thread de fundo escrevendo no mesmo banco (lembretes/contas fixas/
+    # agenda) a cada minuto, rodando num processo separado do servidor
+    # mobile. Com timeout, o sqlite3 espera e tenta de novo em vez de
+    # explodir na primeira colisão.
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -343,5 +350,58 @@ def marcar_resumo_dado(hoje_iso: str) -> None:
         "ON CONFLICT(id) DO UPDATE SET ultima_data = excluded.ultima_data",
         (hoje_iso,),
     )
+    conn.commit()
+    conn.close()
+
+
+# ── Lista de tarefas sem prazo (tarefas_pessoais.py) ─────────────────────
+# Diferente de lembretes.py: sem hora nenhuma, só "adiciona/tira da
+# lista" — cobre o "lembra que X" que o lembretes.py rejeita de propósito
+# por não ter horário (ver eh_pedido_de_lembrete).
+
+
+def init_tarefas_pessoais_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tarefas_pessoais (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            texto TEXT NOT NULL,
+            criado_em TEXT NOT NULL,
+            concluida INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def adicionar_tarefa(texto: str) -> int:
+    init_tarefas_pessoais_db()
+    conn = get_connection()
+    cursor = conn.execute(
+        "INSERT INTO tarefas_pessoais (texto, criado_em) VALUES (?, ?)",
+        (texto, _now()),
+    )
+    conn.commit()
+    novo_id = cursor.lastrowid
+    conn.close()
+    return novo_id
+
+
+def listar_tarefas_pendentes(limite: int = 50) -> list[dict]:
+    init_tarefas_pessoais_db()
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT id, texto FROM tarefas_pessoais WHERE concluida = 0 ORDER BY id ASC LIMIT ?",
+        (limite,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def concluir_tarefa(tarefa_id: int) -> None:
+    conn = get_connection()
+    conn.execute("UPDATE tarefas_pessoais SET concluida = 1 WHERE id = ?", (tarefa_id,))
     conn.commit()
     conn.close()

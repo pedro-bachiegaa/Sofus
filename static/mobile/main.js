@@ -31,6 +31,7 @@ const chatLog = document.getElementById("chat-log");
 const chatStatus = document.getElementById("chat-status");
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
+const micButton = document.getElementById("mic-button");
 
 const tabChatButton = document.getElementById("tab-chat");
 const tabFilesButton = document.getElementById("tab-files");
@@ -271,10 +272,12 @@ logoutButton.addEventListener("click", () => {
 });
 
 // --- Chat -------------------------------------------------------------
-// Sem TTS/microfone contínuo aqui (diferente do HUD desktop) — celular é
-// pra digitar rápido na rua. Mesmo protocolo SSE do /api/chat, só que com
-// o header Authorization em vez de confiar em ser loopback.
-async function sendMessage(text) {
+// Mesmo protocolo SSE do /api/chat do HUD desktop, só que com o header
+// Authorization em vez de confiar em ser loopback. Voz (microfone +
+// resposta falada) é tudo em cima disso: grava, transcreve em
+// /api/transcrever, manda o texto por aqui como se tivesse sido digitado,
+// e se veio de voz também toca a resposta em áudio (ver falarResposta).
+async function sendMessage(text, { falarResposta = false } = {}) {
   addMessage("user", text);
   chatInput.value = "";
   chatInput.disabled = true;
@@ -339,6 +342,10 @@ async function sendMessage(text) {
     chatInput.disabled = false;
     chatInput.focus();
   }
+
+  if (falarResposta && accumulated.trim()) {
+    falarTexto(accumulated.trim());
+  }
 }
 
 chatForm.addEventListener("submit", (event) => {
@@ -346,6 +353,110 @@ chatForm.addEventListener("submit", (event) => {
   const text = chatInput.value.trim();
   if (!text) return;
   sendMessage(text);
+});
+
+// --- Voz: falar a resposta (TTS) ----------------------------------------
+async function falarTexto(texto) {
+  try {
+    const response = await fetch("/api/tts", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ text: texto, rate: 1.0 }),
+    });
+    if (!response.ok) return;
+    const blob = await response.blob();
+    const audio = new Audio(URL.createObjectURL(blob));
+    audio.play().catch(() => {
+      // autoplay bloqueado às vezes exige interação — silencioso, o
+      // texto da resposta já está na tela de qualquer jeito
+    });
+  } catch {
+    // TTS é um extra — nunca deve travar o chat se falhar
+  }
+}
+
+// --- Voz: gravar e transcrever (STT) -------------------------------------
+// MediaRecorder → /api/transcrever (faster-whisper, mesmo motor do
+// desktop, ver voz.py) → o texto transcrito entra no chat normal como se
+// tivesse sido digitado, e a resposta vem falada de volta.
+let mediaRecorder = null;
+let audioChunks = [];
+let gravando = false;
+
+function _mimeTypeSuportado() {
+  if (window.MediaRecorder && MediaRecorder.isTypeSupported("audio/mp4")) return "audio/mp4";
+  if (window.MediaRecorder && MediaRecorder.isTypeSupported("audio/webm")) return "audio/webm";
+  return "";
+}
+
+async function iniciarGravacao() {
+  if (!navigator.mediaDevices || !window.MediaRecorder) {
+    chatStatus.textContent = "Esse navegador não suporta gravação de áudio.";
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mimeType = _mimeTypeSuportado();
+    mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    audioChunks = [];
+
+    mediaRecorder.addEventListener("dataavailable", (e) => {
+      if (e.data.size > 0) audioChunks.push(e.data);
+    });
+    mediaRecorder.addEventListener("stop", () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+      enviarAudioParaTranscrever(blob);
+    });
+
+    mediaRecorder.start();
+    gravando = true;
+    micButton.classList.add("gravando");
+  } catch {
+    chatStatus.textContent = "Não consegui acessar o microfone.";
+  }
+}
+
+function pararGravacao() {
+  gravando = false;
+  micButton.classList.remove("gravando");
+  if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
+}
+
+async function enviarAudioParaTranscrever(blob) {
+  chatStatus.textContent = "transcrevendo...";
+  try {
+    const extensao = blob.type.includes("mp4") ? "mp4" : "webm";
+    const formData = new FormData();
+    formData.append("audio", blob, `audio.${extensao}`);
+
+    const response = await fetch("/api/transcrever", {
+      method: "POST",
+      headers: authHeaders(),
+      body: formData,
+    });
+    if (!response.ok) {
+      chatStatus.textContent = "Não consegui transcrever o áudio.";
+      return;
+    }
+    const { texto } = await response.json();
+    chatStatus.textContent = "";
+    if (texto && texto.trim()) {
+      sendMessage(texto.trim(), { falarResposta: true });
+    } else {
+      chatStatus.textContent = "Não entendi nada no áudio.";
+    }
+  } catch {
+    chatStatus.textContent = "Não consegui transcrever o áudio.";
+  }
+}
+
+micButton.addEventListener("click", () => {
+  if (gravando) {
+    pararGravacao();
+  } else {
+    iniciarGravacao();
+  }
 });
 
 // --- Arquivos -----------------------------------------------------------

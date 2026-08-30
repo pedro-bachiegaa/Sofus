@@ -14,6 +14,7 @@ derrubar o resumo inteiro, só aquele pedaço específico some.
 from datetime import datetime
 
 from agenda import agenda_configurada, eventos_de_hoje_texto
+from clima import previsao_tempo_frase
 from db import marcar_resumo_dado, resumo_ja_dado_hoje
 from financas import contas_fixas_vencendo_hoje, financas_configurado
 from lembretes import listar_lembretes_de_hoje
@@ -34,6 +35,13 @@ def marcar_resumo_dado_hoje() -> None:
 
 def montar_resumo_do_dia() -> str:
     partes = ["Bom dia."]
+
+    try:
+        frase_clima = previsao_tempo_frase()
+    except Exception:
+        frase_clima = None
+    if frase_clima:
+        partes.append(frase_clima)
 
     try:
         lembretes_hoje = listar_lembretes_de_hoje()

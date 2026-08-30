@@ -94,6 +94,15 @@ from vingadores import (
     quantos_faltam,
     ultimo_assistido,
 )
+from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
+from tarefas_pessoais import (
+    eh_pedido_de_adicionar_tarefa,
+    eh_pedido_de_concluir_tarefa,
+    eh_pedido_de_listar_tarefas,
+    resolver_adicionar_tarefa,
+    resolver_concluir_tarefa,
+    resolver_listar_tarefas,
+)
 from lembretes import (
     eh_pedido_de_lembrete,
     eh_pedido_de_listar_lembretes,
@@ -1000,6 +1009,33 @@ class JanelaFlutuante:
             threading.Thread(target=self._executar_agenda_hoje, daemon=True).start()
             return
 
+        # ── Caso 2d-octies: Lista de tarefas sem prazo (tarefas_pessoais.py)
+        # ── "adiciona" checado antes de "concluir" antes de "listar", mas
+        # eh_pedido_de_listar_tarefas já se auto-exclui se bater nos outros
+        # dois, então a ordem exata aqui não é crítica.
+        if eh_pedido_de_adicionar_tarefa(texto):
+            threading.Thread(
+                target=self._executar_adicionar_tarefa,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+        if eh_pedido_de_concluir_tarefa(texto):
+            threading.Thread(
+                target=self._executar_concluir_tarefa,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+        if eh_pedido_de_listar_tarefas(texto):
+            threading.Thread(target=self._executar_listar_tarefas, daemon=True).start()
+            return
+
+        # ── Caso 2d-novies: Previsão do tempo (clima.py) ────
+        if eh_pedido_de_previsao_tempo(texto):
+            threading.Thread(target=self._executar_previsao_tempo, daemon=True).start()
+            return
+
         # ── Caso 2e: Pergunta sobre downloads passados ─────
         # Checado antes do Ollama de propósito — testado na prática, um
         # bloco de contexto sozinho não bastou pro modelo não inventar
@@ -1236,6 +1272,19 @@ class JanelaFlutuante:
             return
         if eh_pedido_de_agenda_hoje(texto):
             self._executar_agenda_hoje()
+            return
+
+        if eh_pedido_de_adicionar_tarefa(texto):
+            self._executar_adicionar_tarefa(texto)
+            return
+        if eh_pedido_de_concluir_tarefa(texto):
+            self._executar_concluir_tarefa(texto)
+            return
+        if eh_pedido_de_listar_tarefas(texto):
+            self._executar_listar_tarefas()
+            return
+        if eh_pedido_de_previsao_tempo(texto):
+            self._executar_previsao_tempo()
             return
 
         if eh_pergunta_sobre_downloads(texto):
@@ -1811,6 +1860,66 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao consultar a agenda: {e}\n\n")
             self._atualizar_status("Erro ao consultar a agenda.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_adicionar_tarefa(self, texto: str):
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_adicionar_tarefa(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao adicionar na lista: {e}\n\n")
+            self._atualizar_status("Erro ao adicionar na lista.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_concluir_tarefa(self, texto: str):
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_concluir_tarefa(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao tirar da lista: {e}\n\n")
+            self._atualizar_status("Erro ao tirar da lista.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_listar_tarefas(self):
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_listar_tarefas()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao listar tarefas: {e}\n\n")
+            self._atualizar_status("Erro ao listar tarefas.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_previsao_tempo(self):
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_previsao_tempo()
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar o tempo: {e}\n\n")
+            self._atualizar_status("Erro ao consultar o tempo.")
         finally:
             self._habilitar_botoes()
 

@@ -1,4 +1,7 @@
-from fastapi import Depends, FastAPI, HTTPException, Request
+import os
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -36,6 +39,12 @@ from webcam import (
 )
 
 import cartas
+import voz  # importado aqui (nível de módulo, na inicialização do servidor,
+            # não dentro da requisição) — testado ao vivo que importar
+            # lazy dentro de /api/transcrever disparava um bloqueio de
+            # política de Controle de Aplicativo do Windows na DLL nativa
+            # do faster-whisper/ctranslate2 quando carregada em resposta a
+            # uma requisição; na inicialização do processo funciona normal.
 
 app = FastAPI(title="Sofos")
 
@@ -208,6 +217,31 @@ def remember(request: RememberRequest, _: None = Depends(require_auth)) -> dict:
 async def tts(request: TtsRequest, _: None = Depends(require_auth)) -> Response:
     audio = await synthesize_speech(request.text, rate=request.rate)
     return Response(content=audio, media_type="audio/mpeg")
+
+
+@app.post("/api/transcrever")
+async def transcrever_audio(
+    audio: UploadFile = File(...), _: None = Depends(require_auth)
+) -> dict:
+    """Voz no celular (aba Chat do /mobile) — o navegador grava com
+    MediaRecorder e manda o arquivo aqui pra transcrever, mesmo motor
+    Whisper que o desktop usa (voz.py), só que direto do arquivo em vez
+    de captar do microfone local."""
+    import tempfile
+
+    sufixo = Path(audio.filename or "audio.webm").suffix or ".webm"
+    with tempfile.NamedTemporaryFile(suffix=sufixo, delete=False) as f:
+        f.write(await audio.read())
+        caminho = f.name
+
+    try:
+        texto = voz.transcrever_arquivo(caminho)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Não consegui transcrever: {exc}")
+    finally:
+        os.unlink(caminho)
+
+    return {"texto": texto}
 
 
 @app.post("/api/login")

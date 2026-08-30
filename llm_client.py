@@ -80,6 +80,15 @@ from vingadores import (
     quantos_faltam,
     ultimo_assistido,
 )
+from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
+from tarefas_pessoais import (
+    eh_pedido_de_adicionar_tarefa,
+    eh_pedido_de_concluir_tarefa,
+    eh_pedido_de_listar_tarefas,
+    resolver_adicionar_tarefa,
+    resolver_concluir_tarefa,
+    resolver_listar_tarefas,
+)
 
 client = ollama.Client(host=OLLAMA_HOST)
 
@@ -562,6 +571,34 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         full_reply_parts.append(resposta_agenda)
         yield ("text", resposta_agenda)
         save_message("assistant", resposta_agenda)
+        return
+
+    if eh_pedido_de_adicionar_tarefa(user_message):
+        resposta_tarefa = resolver_adicionar_tarefa(user_message)
+        full_reply_parts.append(resposta_tarefa)
+        yield ("text", resposta_tarefa)
+        save_message("assistant", resposta_tarefa)
+        return
+
+    if eh_pedido_de_concluir_tarefa(user_message):
+        resposta_tarefa = resolver_concluir_tarefa(user_message)
+        full_reply_parts.append(resposta_tarefa)
+        yield ("text", resposta_tarefa)
+        save_message("assistant", resposta_tarefa)
+        return
+
+    if eh_pedido_de_listar_tarefas(user_message):
+        resposta_tarefa = resolver_listar_tarefas()
+        full_reply_parts.append(resposta_tarefa)
+        yield ("text", resposta_tarefa)
+        save_message("assistant", resposta_tarefa)
+        return
+
+    if eh_pedido_de_previsao_tempo(user_message):
+        resposta_clima = resolver_previsao_tempo()
+        full_reply_parts.append(resposta_clima)
+        yield ("text", resposta_clima)
+        save_message("assistant", resposta_clima)
         return
 
     # Pergunta analítica sobre os próprios dados do Sofos ("quantas

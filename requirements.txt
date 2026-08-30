@@ -4,6 +4,7 @@ uvicorn[standard]
 python-dotenv
 pydantic
 requests
+python-multipart          # upload de áudio no /api/transcrever (voz no celular)
 
 # ── IA local ──────────────────────────────────────────────
 ollama                  # cliente oficial do Ollama

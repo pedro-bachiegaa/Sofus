@@ -248,6 +248,20 @@ def transcrever(audio: np.ndarray) -> str:
     return texto
 
 
+def transcrever_arquivo(caminho: str) -> str:
+    """Transcreve um arquivo de áudio já existente (webm/mp4/ogg/wav,
+    qualquer formato que o ffmpeg entenda) — usado pelo /api/transcrever
+    (voz no celular, ver app.py), que recebe o áudio já gravado do
+    navegador em vez de captar do microfone local como transcrever()
+    acima. faster-whisper aceita caminho de arquivo direto, sem precisar
+    converter pra WAV/numpy primeiro como o fluxo do desktop faz."""
+    modelo = _obter_modelo()
+    segmentos, _ = modelo.transcribe(caminho, language="pt")
+    texto = " ".join(s.text for s in segmentos).strip()
+    _log(f"  ✓ Você disse (celular): '{texto}'")
+    return texto
+
+
 def ouvir(segundos: int = None) -> str:
     """
     Função principal: grava e transcreve em uma chamada só.
