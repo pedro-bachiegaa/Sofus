@@ -42,6 +42,7 @@ import vision
 import clique
 import agente
 import permissions
+import reference_resolver
 import tools_registry
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from banco import eh_pergunta_sobre_dados, resolver_pergunta_dados
@@ -531,6 +532,22 @@ def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[st
     resultado_sala_futuro = resolver_sala_futuro(texto, status_cb)
     if resultado_sala_futuro is not None:
         return [f"open_sala_futuro({{}}):\n{resultado_sala_futuro}"]
+
+    # Referência contextual determinística ("abre ele", "abra isso", "abra
+    # o último") — resolvida pelo Context Manager ANTES de deixar o
+    # modelo pequeno tentar adivinhar um caminho de arquivo (mesmo motivo
+    # do bloco acima: ele inventa em vez de perguntar). "Abra o
+    # certificado" (nome explícito) não bate aqui e segue pro fluxo normal
+    # do modelo com buscar_arquivo/open_path. Se não houver contexto
+    # compatível e válido, cai pro fluxo normal também — nunca executa em
+    # cima de um chute (ver reference_resolver.py).
+    if reference_resolver.detectar_pedido_abrir_referencia(texto):
+        item = reference_resolver.resolver_referencia(["file", "folder"])
+        if item is not None:
+            caminho = item.data.get("path") or item.resource_id
+            status_cb("Executando open_path...")
+            resultado = tools_registry.executar_ferramenta("open_path", {"path": caminho})
+            return [f"open_path({{'path': '{caminho}'}}):\n{resultado}"]
 
     mensagens = [
         {"role": "system", "content": TAREFA_SYSTEM},

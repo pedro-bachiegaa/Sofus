@@ -34,6 +34,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta
 
+import context_manager
 from db import (
     atualizar_task,
     cancelar_task as _cancelar_task_db,
@@ -262,6 +263,11 @@ def resolver_criar_task(texto: str, source: str = "chat") -> str:
         priority=prioridade,
         source=source,
     )
+    # tasks.py não passa pelo Tool Registry (roteador determinístico
+    # próprio, sem tool-calling do Ollama) — por isso o Context Manager é
+    # alimentado direto aqui, no ponto real de sucesso (task_id só existe
+    # se o INSERT no Task Store deu certo), não em tools_registry.py.
+    context_manager.update_from_result("task", "task", str(task_id), {"id": task_id, "title": titulo})
     return variar(
         f"Tarefa #{task_id} criada: {titulo}, {_formatar_quando(quando)}{_formatar_recorrencia(recorrencia)}.",
         f"Beleza, tarefa #{task_id} — {titulo}, {_formatar_quando(quando)}{_formatar_recorrencia(recorrencia)}.",

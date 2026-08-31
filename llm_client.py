@@ -6,6 +6,7 @@ from typing import Iterator
 import ollama
 
 import permissions
+import reference_resolver
 import tools_registry
 from agenda import (
     eh_pedido_de_agenda_hoje,
@@ -334,6 +335,21 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
     if resultado_galeria is not None:
         file_results.append(f"baixar_galeria({{}}):\n{resultado_galeria}")
         return file_results
+
+    # Referência contextual determinística ("abre ele", "abra isso", "abra
+    # o último") — mesmo curto-circuito do widget.py, resolvida pelo
+    # Context Manager ANTES do modelo de planejamento tentar adivinhar um
+    # caminho. "Abra o certificado" (nome explícito) segue pro fluxo
+    # normal abaixo; sem contexto compatível/válido também cai pro fluxo
+    # normal, nunca executa em cima de um chute (ver reference_resolver.py).
+    if reference_resolver.detectar_pedido_abrir_referencia(user_message):
+        item = reference_resolver.resolver_referencia(["file", "folder"])
+        if item is not None:
+            caminho = item.data.get("path") or item.resource_id
+            yield ("status", _status_payload("open_path", {"path": caminho}))
+            resultado = tools_registry.executar_ferramenta("open_path", {"path": caminho})
+            file_results.append(f"open_path({{'path': '{caminho}'}}):\n{resultado}")
+            return file_results
 
     for _attempt in range(FILE_PLANNING_ATTEMPTS):
         planning_messages = [

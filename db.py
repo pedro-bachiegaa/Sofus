@@ -702,3 +702,80 @@ def atualizar_task(task_id: int, **campos) -> None:
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", (*campos.values(), task_id))
     conn.commit()
     conn.close()
+
+
+# ── Context Manager (context_manager.py) — memória operacional ──────────
+# Diferente de tudo acima (messages/memories/lembretes/tasks...): isto não
+# é dado permanente do usuário, é o que está relevante AGORA na interação
+# — último arquivo/pasta/tarefa/busca relevante — pra resolver "abre ele"
+# sem o modelo precisar adivinhar um recurso (ver reference_resolver.py).
+# Compartilhada entre widget.py e o servidor mobile pelo mesmo sofos.db
+# (mesmo get_connection de sempre). `context_key` é o SLOT (primary/file/
+# folder/task/search/result); `resource_type` é o tipo real do recurso
+# guardado nesse slot (ex: o slot "primary" pode ter resource_type "file"
+# ou "task", dependendo do que foi relevante por último). Uma linha por
+# (session_id, context_key) — cada set substitui a anterior do mesmo
+# slot, nunca acumula histórico de conversa.
+
+def init_session_context_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS session_context (
+            session_id TEXT NOT NULL,
+            context_key TEXT NOT NULL,
+            resource_type TEXT NOT NULL,
+            resource_id TEXT NOT NULL,
+            data TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (session_id, context_key)
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def set_session_context(
+    session_id: str, context_key: str, resource_type: str, resource_id: str, data_json: str
+) -> None:
+    init_session_context_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO session_context (session_id, context_key, resource_type, resource_id, data, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(session_id, context_key) DO UPDATE SET "
+        "resource_type = excluded.resource_type, resource_id = excluded.resource_id, "
+        "data = excluded.data, updated_at = excluded.updated_at",
+        (session_id, context_key, resource_type, resource_id, data_json, _now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_session_context(session_id: str, context_key: str) -> dict | None:
+    init_session_context_db()
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT context_key, resource_type, resource_id, data, updated_at FROM session_context "
+        "WHERE session_id = ? AND context_key = ?",
+        (session_id, context_key),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def clear_session_context(session_id: str, context_key: str | None = None) -> None:
+    """context_key=None limpa TODOS os slots dessa sessão de uma vez
+    (equivalente a "esqueça o contexto atual") — usado por clear_context;
+    um context_key específico limpa só aquele slot (clear_type)."""
+    init_session_context_db()
+    conn = get_connection()
+    if context_key is None:
+        conn.execute("DELETE FROM session_context WHERE session_id = ?", (session_id,))
+    else:
+        conn.execute(
+            "DELETE FROM session_context WHERE session_id = ? AND context_key = ?", (session_id, context_key)
+        )
+    conn.commit()
+    conn.close()

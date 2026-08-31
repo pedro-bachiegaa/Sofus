@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import context_manager
 import permissions
 from correio import ENVIAR_ARQUIVO_EMAIL_TOOL, enviar_arquivo_email
 from files import (
@@ -184,13 +185,75 @@ def _detalhe_confirmacao(nome: str, args: dict) -> str:
     return f"rodar {nome}({args})"
 
 
+# ── Context Manager: atualização baseada em resultado REAL ────────────────
+# Só as ferramentas de arquivo já registradas (buscar_arquivo/list_files/
+# open_path — as únicas equivalentes reais a "buscar/listar/abrir" que
+# existem no Tool Registry hoje, ver seção 12 do pedido) alimentam o
+# Context Manager por enquanto. Nenhuma ferramenta nova foi criada pra
+# isso — "abrir/fechar aplicativo genérico" não existe no projeto (só
+# abrir_jogo_steam/abrir_jogo_epic, que são jogos, não apps), então o slot
+# "application" fica de fora desta integração.
+#
+# Sucesso/falha é classificado pelos prefixos FIXOS que os próprios
+# handlers de files.py devolvem — isso é código nosso, determinístico, não
+# é o LLM narrando (a regra de "não confiar na resposta do LLM" é sobre
+# texto do modelo, não sobre o retorno real da própria ferramenta).
+_FALHAS_OPEN_PATH = ("Caminho não encontrado:", "Não consegui abrir:", "Caminho fora da pasta permitida:")
+_FALHAS_LIST_FILES = ("Caminho não encontrado:", "Caminho fora da pasta permitida:")
+
+
+def _atualizar_contexto_apos_execucao(nome: str, args: dict, resultado: str) -> None:
+    """Chamado depois de toda execução bem-sucedida de ferramenta — decide
+    sozinho se a ferramenta é uma das integradas ao Context Manager e, se
+    for, extrai o recurso real (nunca texto do LLM) pra atualizar o
+    contexto. Uma busca sem resultado ou uma falha simplesmente não chama
+    context_manager.update_from_result — o contexto anterior fica intacto
+    (seção 11 do pedido). Qualquer erro aqui é só logado: contexto é
+    conveniência, não pode derrubar o dispatch de ferramenta de verdade."""
+    try:
+        if nome == "buscar_arquivo":
+            if not resultado.startswith("Encontrei"):
+                return
+            candidatos = [linha[2:] for linha in resultado.splitlines() if linha.startswith("- ")]
+            if not candidatos:
+                return
+            primeiro = candidatos[0]
+            context_manager.update_from_result(
+                "file", "file", primeiro, {"path": primeiro, "name": Path(primeiro).name}
+            )
+            termo = args.get("nome", "")
+            context_manager.set_context("search", "search", termo, {"termo": termo})
+            context_manager.set_context("result", "search_result", primeiro, {"paths": candidatos})
+
+        elif nome == "open_path":
+            if resultado.startswith(_FALHAS_OPEN_PATH):
+                return
+            caminho = args.get("path", "")
+            try:
+                alvo = resolve_path(caminho)
+            except ValueError:
+                return
+            tipo = "folder" if alvo.is_dir() else "file"
+            context_manager.update_from_result(tipo, tipo, caminho, {"path": caminho, "name": alvo.name})
+
+        elif nome == "list_files":
+            if resultado.startswith(_FALHAS_LIST_FILES) or resultado.endswith("não é uma pasta."):
+                return
+            caminho = args.get("path", "") or "."
+            context_manager.update_from_result("folder", "folder", caminho, {"path": caminho})
+    except Exception as exc:
+        print(f"[CONTEXT] falha ao atualizar contexto pra {nome}: {exc}")
+
+
 def executar_ferramenta(nome: str, args: dict) -> str:
     """Ponto único de dispatch pras ferramentas de tool-calling —
     widget.py e llm_client.py chamam isso em vez de manter cada um seu
     próprio dicionário nome->handler e seu próprio gate de permissão.
 
     Ordem: schema → resolver de recurso (se tiver) → Permission Manager
-    → execução. Args inválidos nunca chegam a virar confirmação."""
+    → execução → Context Manager. Args inválidos nunca chegam a virar
+    confirmação, e uma confirmação pendente (PrecisaConfirmacao) nunca
+    chega a atualizar o contexto até realmente executar."""
     tool = REGISTRO.get(nome)
     if tool is None:
         return f"Ferramenta desconhecida: {nome}"
@@ -206,9 +269,12 @@ def executar_ferramenta(nome: str, args: dict) -> str:
         args = resultado.args
 
     if tool.acao_permissao is None:
-        return tool.handler(**args)
-    return permissions.executar(
-        tool.acao_permissao,
-        _detalhe_confirmacao(nome, args),
-        lambda: tool.handler(**args),
-    )
+        resultado = tool.handler(**args)
+    else:
+        resultado = permissions.executar(
+            tool.acao_permissao,
+            _detalhe_confirmacao(nome, args),
+            lambda: tool.handler(**args),
+        )
+    _atualizar_contexto_apos_execucao(nome, args, resultado)
+    return resultado
