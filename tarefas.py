@@ -8,6 +8,7 @@ import os
 import random
 import re
 import subprocess
+import threading
 import time
 import webbrowser
 from datetime import datetime
@@ -672,20 +673,7 @@ def eh_pedido_de_sala_futuro(texto: str) -> bool:
     return bool(VERIFICAR_PATTERN.search(texto) and extrair_pessoa(texto))
 
 
-def resolver_sala_futuro(texto: str, status_cb) -> str | None:
-    """Se o texto é sobre Sala do Futuro/Expansão/script genérico, resolve
-    determinísticamente (sem passar pelo modelo) e retorna o resultado
-    formatado. Retorna None se o texto não é sobre isso."""
-    if not eh_pedido_de_sala_futuro(texto):
-        return None
-    pessoa = extrair_pessoa(texto)
-    verificar = bool(VERIFICAR_PATTERN.search(texto))
-    modulo, tempo_leitura_texto, tempo_leitura = _extrair_modulo_e_tempos(texto, pessoa)
-    status_cb("Executando open_sala_futuro...")
-    resultado = open_sala_futuro(
-        pessoa, verificar, status_cb,
-        modulo=modulo, tempo_leitura_texto=tempo_leitura_texto, tempo_leitura=tempo_leitura,
-    )
+def _com_login(resultado: str, pessoa: str, status_cb) -> str:
     # RA/Dígito/Senha sempre voltam no texto (útil pra conferir depois,
     # verificação ou não) — mas nunca são falados por padrão, dado
     # sensível (ver voz._remover_login_sala_futuro). Se quiser ouvir, é só
@@ -694,3 +682,50 @@ def resolver_sala_futuro(texto: str, status_cb) -> str | None:
         status_cb("Lendo login...")
         resultado += "\n\n" + ler_login(pessoa)
     return resultado
+
+
+def resolver_sala_futuro(texto: str, status_cb, on_concluido=None) -> str | None:
+    """Se o texto é sobre Sala do Futuro/Expansão/script genérico, resolve
+    determinísticamente (sem passar pelo modelo) e retorna o resultado
+    formatado. Retorna None se o texto não é sobre isso.
+
+    `on_concluido`, se passado, faz um pedido de VERIFICAÇÃO rodar numa
+    thread própria em vez de bloquear a thread chamadora: retorna na hora
+    um aviso de "comecei", e on_concluido(resultado) é chamado minutos
+    depois, quando essa verificação específica terminar de verdade —
+    várias podem estar em andamento ao mesmo tempo (pedido explícito do
+    Pedro: "não quero que entre em fila", uma verificação de cada pessoa
+    não deve esperar a anterior). Sem on_concluido (chamador sem como
+    reagir de forma assíncrona, ex: llm_client.py hoje), o comportamento é
+    o de sempre — bloqueia até o resultado real."""
+    if not eh_pedido_de_sala_futuro(texto):
+        return None
+    pessoa = extrair_pessoa(texto)
+    verificar = bool(VERIFICAR_PATTERN.search(texto))
+    modulo, tempo_leitura_texto, tempo_leitura = _extrair_modulo_e_tempos(texto, pessoa)
+
+    if verificar and on_concluido is not None:
+        def _rodar_verificacao():
+            try:
+                resultado = open_sala_futuro(
+                    pessoa, True, status_cb,
+                    modulo=modulo, tempo_leitura_texto=tempo_leitura_texto, tempo_leitura=tempo_leitura,
+                )
+                resultado = _com_login(resultado, pessoa, status_cb)
+            except Exception as exc:
+                resultado = f"Deu erro ao verificar: {exc}"
+            on_concluido(resultado)
+
+        threading.Thread(target=_rodar_verificacao, daemon=True).start()
+        quem = pessoa or "a Expansão"
+        return variar(
+            f"Comecei a verificar {quem} — te aviso assim que terminar, pode mandar outra coisa nesse meio tempo.",
+            f"Já entrei verificando {quem}. Manda a próxima quando quiser, te aviso quando essa acabar.",
+        )
+
+    status_cb("Executando open_sala_futuro...")
+    resultado = open_sala_futuro(
+        pessoa, verificar, status_cb,
+        modulo=modulo, tempo_leitura_texto=tempo_leitura_texto, tempo_leitura=tempo_leitura,
+    )
+    return _com_login(resultado, pessoa, status_cb)

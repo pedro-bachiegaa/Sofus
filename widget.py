@@ -576,13 +576,21 @@ exato, use list_files ou buscar_arquivo primeiro para descobrir o que
 existe de verdade."""
 
 
-def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[str]:
+def _resolver_tarefa(
+    texto: str, cliente: "ollama.Client", status_cb, on_concluido_sala_futuro=None
+) -> list[str]:
     """Roda o planejamento com o modelo rápido, executa as ferramentas reais
     chamadas e retorna a lista de resultados ('ferramenta(args): resultado').
     Lista vazia se o modelo não chamou nenhuma ferramenta. Sala do
     Futuro/Expansão é resolvida à parte (tarefas.resolver_sala_futuro),
-    sem passar pelo modelo — ver o comentário lá do porquê."""
-    resultado_sala_futuro = resolver_sala_futuro(texto, status_cb)
+    sem passar pelo modelo — ver o comentário lá do porquê.
+
+    `on_concluido_sala_futuro` repassado direto pra resolver_sala_futuro —
+    presente (ver _executar_tarefa), faz um pedido de VERIFICAÇÃO rodar
+    numa thread própria em vez de travar essa thread os minutos inteiros
+    do Playwright, então o resultado real dessa chamada aqui já é só o
+    aviso de "comecei"."""
+    resultado_sala_futuro = resolver_sala_futuro(texto, status_cb, on_concluido=on_concluido_sala_futuro)
     if resultado_sala_futuro is not None:
         return [f"open_sala_futuro({{}}):\n{resultado_sala_futuro}"]
 
@@ -2029,7 +2037,10 @@ class JanelaFlutuante:
 
         try:
             cliente = ollama.Client(host=OLLAMA_HOST)
-            resultados = _resolver_tarefa(texto, cliente, status_e_conversa)
+            resultados = _resolver_tarefa(
+                texto, cliente, status_e_conversa,
+                on_concluido_sala_futuro=self._anunciar_resultado_sala_futuro,
+            )
 
             if resultados:
                 partes = [r.split(":\n", 1)[1] if ":\n" in r else r for r in resultados]
@@ -2057,6 +2068,23 @@ class JanelaFlutuante:
             self._atualizar_status("Erro ao executar tarefa.")
         finally:
             self._habilitar_botoes()
+
+    def _anunciar_resultado_sala_futuro(self, resultado: str):
+        """Chamado pela thread própria que tarefas.resolver_sala_futuro
+        cria pra rodar a verificação (ver lá), minutos depois de
+        _executar_tarefa já ter retornado — é o resultado REAL
+        ("verifiquei e processei N atividade(s)...") de um pedido de
+        verificação que rodou em paralelo sem travar o chat. Várias podem
+        chamar isso ao mesmo tempo (uma por pessoa verificada em
+        paralelo — pedido do Pedro, não fila mais). Não mexe em
+        _desabilitar_botoes/_habilitar_botoes: o chat nunca ficou
+        bloqueado esperando isso, então não há nada pra reabilitar aqui —
+        só mostra e fala o resultado assim que ele chega."""
+        self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+        self._atualizar_status("Pronto.")
+        if VOZ_ATIVADA:
+            import voz
+            voz.falar(resultado)
 
     def _executar_download(self, texto: str):
         """Baixa um vídeo (Instagram, YouTube, TikTok...) por URL via
