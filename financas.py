@@ -280,24 +280,86 @@ def eh_pedido_de_resumo_financeiro(texto: str) -> bool:
     return bool(_PALAVRA_GASTO.search(texto)) and bool(_PALAVRA_FINANCAS.search(texto) or "mes" in texto.lower() or "mês" in texto.lower())
 
 
-def _calcular_vr(dados: dict, mes: str) -> float:
+def _mes_anterior(mes: str) -> str:
+    ano, mo = (int(p) for p in mes.split("-"))
+    if mo == 1:
+        return f"{ano - 1:04d}-12"
+    return f"{ano:04d}-{mo - 1:02d}"
+
+
+# Limite de profundidade da recursão de carry-over — rede de segurança
+# contra dado malformado (nunca deveria bater na prática, cada passo sobe
+# um mês real). 24 = 2 anos de histórico, bem mais que o suficiente.
+_MAX_PROFUNDIDADE_CARRY_OVER = 24
+
+
+def _calcular_vr_carry_over(dados: dict, mes: str, _profundidade: int = 0) -> float:
+    """Espelha calcVRCarryOver do Nexo (financas-pessoais/index.html): usa
+    vr.carryOver se alguém setou à mão, senão recorre pro saldo final do
+    mês anterior (calcVRBal recursivo — ver _calcular_vr), 0 quando não
+    existe mês anterior com dados."""
     md = (dados.get("data") or {}).get(mes) or {}
     vr = md.get("vr") or {}
     carry = vr.get("carryOver")
-    if not isinstance(carry, (int, float)):
-        carry = 0  # sem histórico do mês anterior carregado — aproximação
+    if isinstance(carry, (int, float)):
+        return carry
+    if _profundidade >= _MAX_PROFUNDIDADE_CARRY_OVER:
+        return 0.0
+    anterior = _mes_anterior(mes)
+    if anterior not in (dados.get("data") or {}):
+        return 0.0
+    return _calcular_vr(dados, anterior, _profundidade + 1)
+
+
+def _calcular_vr(dados: dict, mes: str, _profundidade: int = 0) -> float:
+    """Saldo de VR do mês — mesma fórmula do Nexo (calcVRBal): recebido do
+    mês + o que sobrou do mês anterior (recursivo, ver
+    _calcular_vr_carry_over) - gasto em VR no mês.
+
+    Achado ao vivo (Pedro): antes disso só olhava "vr.carryOver" (campo
+    que o app só grava quando alguém edita o saldo a mão — normalmente
+    ausente) e caía pra 0 quando ausente, então o saldo falado só contava
+    a última recarga, nunca o que sobrou de meses passados — diferente do
+    que o próprio app mostra."""
+    md = (dados.get("data") or {}).get(mes) or {}
+    vr = md.get("vr") or {}
     recebido = vr.get("received") or 0
     gasto = sum(e["amount"] for e in md.get("expenses", []) if e.get("paymentMethod") == "vr")
+    carry = _calcular_vr_carry_over(dados, mes, _profundidade)
     return max(0.0, carry + recebido - gasto)
 
 
-def _calcular_top(dados: dict, mes: str) -> float:
+def _calcular_top_carry_over(dados: dict, mes: str, _profundidade: int = 0) -> float:
+    """Mesmo padrão de _calcular_vr_carry_over, mas pro TOP — carry-over
+    que não existe no Nexo hoje (calcTOPBal lá só usa top.startBalance,
+    campo 100% manual). Adicionado nos dois lados (Sofos e
+    financas-pessoais/index.html) a pedido do Pedro, pra também carregar
+    sozinho o saldo TOP de mês em mês, igual já acontecia só com o VR."""
+    md = (dados.get("data") or {}).get(mes) or {}
+    top = md.get("top") or {}
+    carry = top.get("carryOver")
+    if isinstance(carry, (int, float)):
+        return carry
+    if _profundidade >= _MAX_PROFUNDIDADE_CARRY_OVER:
+        return 0.0
+    anterior = _mes_anterior(mes)
+    if anterior not in (dados.get("data") or {}):
+        return 0.0
+    return _calcular_top(dados, anterior, _profundidade + 1)
+
+
+def _calcular_top(dados: dict, mes: str, _profundidade: int = 0) -> float:
+    """Saldo de TOP do mês — startBalance (editado à mão, ver
+    saveTOPBal no index.html) + o que sobrou do mês anterior (recursivo,
+    ver _calcular_top_carry_over) + recargas do mês - gasto em TOP no
+    mês."""
     md = (dados.get("data") or {}).get(mes) or {}
     top = md.get("top") or {}
     inicio = top.get("startBalance") or 0
     recargas = sum(r.get("amount", 0) for r in top.get("recharges", []))
     gasto = sum(e["amount"] for e in md.get("expenses", []) if e.get("paymentMethod") == "top")
-    return max(0.0, inicio + recargas - gasto)
+    carry = _calcular_top_carry_over(dados, mes, _profundidade)
+    return max(0.0, carry + inicio + recargas - gasto)
 
 
 def _calcular_gasto_mes(dados: dict, mes: str) -> float:
