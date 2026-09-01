@@ -42,6 +42,7 @@ from tarefas import (
     bloco_data_hora,
     criar_login,
     documentar_aprendizado,
+    eh_pedido_de_sala_futuro,
     eh_pedido_de_tarefa,
     extrair_aprendizado,
     extrair_criacao_login,
@@ -357,6 +358,16 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
             {"role": "user", "content": user_message},
         ]
         made_a_call = False
+        # dict, não lista: se a MESMA ferramenta for chamada de novo nessa
+        # tentativa (ex: buscar_arquivo com um termo mais específico
+        # primeiro, sem achar nada, e um termo mais genérico logo depois,
+        # achando) só a última sobrescreve — visto ao vivo mostrando as
+        # duas juntas, parecendo uma resposta contraditória ("não
+        # encontrei" bem antes de "encontrei 1 arquivo(s)") quando só a
+        # mais recente importa pro usuário. dict preserva a posição da
+        # primeira aparição, só troca o valor (mesma ideia em widget.py
+        # _resolver_tarefa).
+        resultados_por_ferramenta: dict[str, str] = {}
         for _ in range(MAX_FILE_PLANNING_ITERATIONS):
             planning_response = client.chat(
                 model=OLLAMA_FILE_PLANNING_MODEL,
@@ -382,7 +393,7 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
                 # Permission Manager antes de rodar (ver tools_registry.py) —
                 # mesmo despachante que o widget.py usa.
                 result_text = tools_registry.executar_ferramenta(nome, args)
-                file_results.append(f"{nome}({args}):\n{result_text}")
+                resultados_por_ferramenta[nome] = f"{nome}({args}):\n{result_text}"
                 planning_messages.append({"role": "tool", "tool_name": nome, "content": result_text})
                 saw_discovery_call = saw_discovery_call or nome in ("list_files", "buscar_arquivo")
             # Each extra round-trip here is a full CPU generation (real cost
@@ -396,6 +407,7 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
             if not saw_discovery_call:
                 break
         if made_a_call:
+            file_results.extend(resultados_por_ferramenta.values())
             break
     return file_results
 
@@ -696,10 +708,20 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     # "baixa/baixe <url>" (vídeo ou galeria) não passa por eh_pedido_de_tarefa
     # (regex própria em downloads.py/galeria.py, verbo diferente) — checado
     # à parte aqui pra abrir o mesmo caminho de resolução determinística.
+    #
+    # "or detectar_pedido_abrir_referencia"/"or eh_pedido_de_sala_futuro" —
+    # mesmo achado do widget.py, os dois: _looks_like_file_request (=
+    # eh_pedido_de_tarefa) exige um alvo concreto (arquivo/pasta/
+    # extensão), então "abre ele" sozinho e "verifica <módulo> <pessoa>"
+    # (sem "expansão"/"atividades" nem palavra-categoria nenhuma) nunca
+    # batiam aqui — os dois caíam no chat genérico do celular sem nunca
+    # serem resolvidos de verdade.
     if (
         _looks_like_file_request(user_message)
         or eh_pedido_de_download(user_message)
         or eh_pedido_de_galeria(user_message)
+        or reference_resolver.detectar_pedido_abrir_referencia(user_message)
+        or eh_pedido_de_sala_futuro(user_message)
     ):
         # Isolated from the main try/except below on purpose: a failure here
         # (Ollama hiccup, a tool handler raising) must still end in a spoken

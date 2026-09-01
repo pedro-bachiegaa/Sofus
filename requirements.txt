@@ -17,7 +17,6 @@ scipy                   # salvar áudio em .wav (voz.py)
 # ── Voz — saída (TTS) ─────────────────────────────────────
 edge-tts                # voz neural gratuita da Microsoft, padrão (voz.py)
 playsound3              # toca os áudios gerados (voz.py) — sem pygame!
-pyttsx3                 # voz offline Microsoft SAPI (voz.py) — sem pygame!
 piper-tts               # voz neural offline e gratuita, opcional (voz.py)
 elevenlabs              # voz premium, opcional (voz.py)
 

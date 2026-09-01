@@ -362,18 +362,36 @@ def ouvir_continuo_do_stream(stream, espera_maxima: float = 6.0, duracao_maxima:
     return transcrever(audio)
 
 
-def descartar_audio_pendente(stream) -> None:
-    """Drena (sem transcrever) qualquer áudio que ficou acumulado no
-    buffer do stream contínuo enquanto ninguém estava lendo — usado pela
-    escuta contínua enquanto pausada (mutado, ou o Sofos falando/prestes a
-    falar, ver widget.py). Sem isso, o backlog gravado durante a pausa
-    (podendo incluir o próprio áudio do Sofos saindo pela caixa de som)
-    seria lido de uma vez quando a escuta voltasse, em vez de áudio
-    fresco."""
+def pausar_stream(stream) -> None:
+    """Para a captura de verdade (stop() nativo do PortAudio) enquanto a
+    escuta contínua está pausada (mutado, ou o Sofos falando/prestes a
+    falar — ver widget.py). Idempotente: só chama stop() se a stream
+    ainda estiver ativa, seguro de chamar repetidamente a cada ciclo do
+    loop de pausa.
+
+    Substituiu uma versão anterior (descartar_audio_pendente) que, em vez
+    de parar a stream, ficava chamando read_available/read() em loop só
+    pra descartar o que acumulava — bateu num crash real ao vivo (Windows
+    Event Viewer confirmou access violation dentro de
+    libportaudio64bit.dll, o backend nativo do sounddevice) depois de
+    vários ciclos de pausa/retomada. stop()/start() é o mecanismo que o
+    PortAudio realmente espera pra pausar — sem gerar backlog nenhum pra
+    descartar depois (a captura simplesmente não acontece enquanto
+    parada), e sem o polling agressivo que aparentava estar por trás do
+    crash."""
     try:
-        disponivel = stream.read_available
-        if disponivel > 0:
-            stream.read(disponivel)
+        if stream.active:
+            stream.stop()
+    except Exception:
+        pass
+
+
+def retomar_stream(stream) -> None:
+    """Contraparte de pausar_stream — idempotente: só chama start() se a
+    stream estiver mesmo parada."""
+    try:
+        if stream.stopped:
+            stream.start()
     except Exception:
         pass
 

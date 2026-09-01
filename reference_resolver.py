@@ -53,12 +53,21 @@ _PADRAO_REFERENCIA_FINAL = re.compile(
     r"\b(?:" + "|".join(_PRONOMES) + r")\s*[.!?]*\s*$", re.IGNORECASE
 )
 
-# Verbo "abrir" em qualquer conjugação comum (abra/abre/abrir/abriu) — é o
-# único verbo com uma ferramenta REAL de "abrir" no Tool Registry hoje
-# (open_path). Não existe "fechar aplicativo" nem "abrir aplicativo
-# genérico" no projeto (ver tools_registry.py) — por isso não há um verbo
-# equivalente pra "application" nesta primeira versão.
-_VERBO_ABRIR = re.compile(r"\babr[aei]\w*\b", re.IGNORECASE)
+# Verbo "abrir" em qualquer conjugação comum (abra/abre/abri/abriu/
+# abrindo/abrir) — é o único verbo com uma ferramenta REAL de "abrir" no
+# Tool Registry hoje (open_path). Não existe "fechar aplicativo" nem
+# "abrir aplicativo genérico" no projeto (ver tools_registry.py) — por
+# isso não há um verbo equivalente pra "application" nesta primeira
+# versão.
+#
+# Alternativas enumeradas (não um \w* solto) de propósito — achado em
+# revisão de código: o \w* antigo também casava "abraçar"/"abrigar"/
+# "abreviar" (qualquer verbo começando com "abr" + a/e/i), fazendo frases
+# como "vou abrigar ela"/"preciso abreviar essa" disparar open_path por
+# engano, sem o usuário ter pedido pra abrir nada. Testado que as
+# conjugações reais de "abrir" continuam batendo e essas três não batem
+# mais.
+_VERBO_ABRIR = re.compile(r"\babr(?:a|e|iu?|indo|ir)\b", re.IGNORECASE)
 
 
 def extrair_referencia_contextual(texto: str) -> str | None:
@@ -123,21 +132,26 @@ def resolver_referencia(
     slot nomeado bateu E o tipo do `primary` também estiver entre os
     esperados.
 
+    Um slot INVÁLIDO (arquivo apagado, tarefa cancelada) não interrompe a
+    busca — tenta o próximo tipo esperado antes de desistir (achado em
+    revisão de código: a versão original devolvia None na primeira
+    invalidação, mesmo quando um tipo depois na lista tinha um recurso
+    válido de verdade — ex: buscou um arquivo que foi apagado depois,
+    listou uma pasta válida em seguida, e "abre ele" dizia "sem contexto"
+    em vez de abrir a pasta).
+
     Sem tipo compatível ou sem contexto nenhum: None — nunca inventa um
     recurso de um tipo que não foi pedido (seção 29: ambiguidade não vira
     execução arbitrária)."""
     for tipo in tipos_esperados:
         item = context_manager.get_context(tipo, session_id=session_id)
-        if item is not None:
-            if not _validar_recurso(item):
-                return None
-            print(f"[REFERENCE] referência resolvida como {tipo}: {item.resource_id}")
-            return item
+        if item is None or not _validar_recurso(item):
+            continue
+        print(f"[REFERENCE] referência resolvida como {tipo}: {item.resource_id}")
+        return item
 
     primary = context_manager.get_primary(session_id=session_id)
-    if primary is not None and primary.resource_type in tipos_esperados:
-        if not _validar_recurso(primary):
-            return None
+    if primary is not None and primary.resource_type in tipos_esperados and _validar_recurso(primary):
         print(f"[REFERENCE] referência resolvida via primary ({primary.resource_type}): {primary.resource_id}")
         return primary
 

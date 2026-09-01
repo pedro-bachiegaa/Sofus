@@ -27,6 +27,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -41,6 +42,7 @@ from dotenv import load_dotenv
 import vision
 import clique
 import agente
+import context_manager
 import permissions
 import reference_resolver
 import tools_registry
@@ -119,6 +121,7 @@ from tarefas import (
     comitar_aprendizado,
     criar_login,
     documentar_aprendizado,
+    eh_pedido_de_sala_futuro,
     eh_pedido_de_tarefa,
     extrair_aprendizado,
     extrair_criacao_login,
@@ -201,7 +204,67 @@ SERVIDOR_REMOTO_PORTA = 8000
 SERVIDOR_REMOTO_DNS = "desktop-skqgraa.tail370c7b.ts.net"
 SERVIDOR_REMOTO_CERT = SOFOS_DIR / "certs" / f"{SERVIDOR_REMOTO_DNS}.crt"
 SERVIDOR_REMOTO_CHAVE = SOFOS_DIR / "certs" / f"{SERVIDOR_REMOTO_DNS}.key"
-SERVIDOR_REMOTO_URL = f"https://{SERVIDOR_REMOTO_DNS}:{SERVIDOR_REMOTO_PORTA}/mobile"
+# Chave de escape temporária (pedido do Pedro, "por enquanto"): quando
+# SOFOS_SERVIDOR_REMOTO_HTTPS=false no .env, abrir/reiniciar sobe HTTP puro
+# na rede local em vez de HTTPS+Tailscale — sem depender do certificado/
+# Tailscale estarem disponíveis. Web Push não funciona nesse modo (a Push
+# API exige contexto seguro), o resto do /mobile funciona normal. Padrão
+# continua HTTPS — é o modo "de verdade" (acesso de qualquer lugar, não só
+# na mesma rede Wi-Fi).
+SERVIDOR_REMOTO_HTTPS = os.getenv("SOFOS_SERVIDOR_REMOTO_HTTPS", "true").lower() == "true"
+
+
+def _ip_local() -> str:
+    """IP da máquina na rede local — fallback de _ip_remoto_http() quando o
+    Tailscale não responde. Socket UDP "fake" pra um IP externo (nunca
+    manda pacote de verdade — UDP não conecta) só pra o SO escolher qual
+    interface local seria usada pra essa rota — mais confiável que
+    socket.gethostbyname(gethostname()), que numa máquina com Tailscale/
+    VPN instalado às vezes devolve 127.0.0.1 ou o IP errado."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+def _ip_remoto_http() -> str:
+    """IP usado pra montar a URL http:// quando SERVIDOR_REMOTO_HTTPS é
+    False — precisa ser o IP DO TAILSCALE (100.x.x.x), não o da rede
+    local, senão a URL só funciona na mesma Wi-Fi (o ponto desse modo é
+    acesso de qualquer lugar via VPN do Tailscale sem certificado). Cai
+    pro IP da rede local só se o `tailscale` CLI não responder."""
+    try:
+        resultado = subprocess.run(
+            ["tailscale", "ip", "-4"],
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+        ip = resultado.stdout.strip()
+        if ip:
+            return ip
+    except (subprocess.SubprocessError, OSError, FileNotFoundError):
+        pass
+    return _ip_local()
+
+
+if SERVIDOR_REMOTO_HTTPS:
+    SERVIDOR_REMOTO_URL = f"https://{SERVIDOR_REMOTO_DNS}:{SERVIDOR_REMOTO_PORTA}/mobile"
+else:
+    SERVIDOR_REMOTO_URL = f"http://{_ip_remoto_http()}:{SERVIDOR_REMOTO_PORTA}/mobile"
+
+
+def _comando_servidor_remoto() -> list[str]:
+    """Monta o comando do uvicorn pro servidor remoto — HTTPS+certificado
+    Tailscale por padrão, ou HTTP puro na rede local se
+    SERVIDOR_REMOTO_HTTPS for False (ver comentário acima)."""
+    base = [
+        str(SERVIDOR_REMOTO_PYTHON), "-m", "uvicorn", "app:app",
+        "--host", "0.0.0.0", "--port", str(SERVIDOR_REMOTO_PORTA),
+    ]
+    if SERVIDOR_REMOTO_HTTPS:
+        return base + ["--ssl-certfile", str(SERVIDOR_REMOTO_CERT), "--ssl-keyfile", str(SERVIDOR_REMOTO_CHAVE)]
+    return base
 
 # Intervalo (segundos) em que o widget confere se chegou conversa nova pelo
 # /mobile — widget.py e o servidor remoto (app.py) são processos separados,
@@ -399,17 +462,12 @@ def abrir_servidor_remoto() -> str:
         )
     if not SERVIDOR_REMOTO_PYTHON.exists():
         return f"Não encontrei {SERVIDOR_REMOTO_PYTHON} — confere se a venv existe."
-    if not SERVIDOR_REMOTO_CERT.exists() or not SERVIDOR_REMOTO_CHAVE.exists():
+    if SERVIDOR_REMOTO_HTTPS and (not SERVIDOR_REMOTO_CERT.exists() or not SERVIDOR_REMOTO_CHAVE.exists()):
         return (
             f"Não encontrei o certificado HTTPS em {SERVIDOR_REMOTO_CERT} — "
             "roda `tailscale cert " + SERVIDOR_REMOTO_DNS + "` na pasta certs/ pra gerar de novo."
         )
-    subprocess.Popen(
-        [str(SERVIDOR_REMOTO_PYTHON), "-m", "uvicorn", "app:app",
-         "--host", "0.0.0.0", "--port", str(SERVIDOR_REMOTO_PORTA),
-         "--ssl-certfile", str(SERVIDOR_REMOTO_CERT), "--ssl-keyfile", str(SERVIDOR_REMOTO_CHAVE)],
-        cwd=str(SOFOS_DIR),
-    )
+    subprocess.Popen(_comando_servidor_remoto(), cwd=str(SOFOS_DIR))
     subiu = False
     for _ in range(20):
         time.sleep(1)
@@ -464,12 +522,7 @@ def reiniciar_servidor_remoto() -> str:
         time.sleep(1)
 
     if not _servidor_remoto_no_ar():  # abrir_servidor_remoto() já checa isso de novo, sem custo extra
-        subprocess.Popen(
-            [str(SERVIDOR_REMOTO_PYTHON), "-m", "uvicorn", "app:app",
-             "--host", "0.0.0.0", "--port", str(SERVIDOR_REMOTO_PORTA),
-             "--ssl-certfile", str(SERVIDOR_REMOTO_CERT), "--ssl-keyfile", str(SERVIDOR_REMOTO_CHAVE)],
-            cwd=str(SOFOS_DIR),
-        )
+        subprocess.Popen(_comando_servidor_remoto(), cwd=str(SOFOS_DIR))
         subiu = False
         for _ in range(20):
             time.sleep(1)
@@ -553,7 +606,7 @@ def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[st
         {"role": "system", "content": TAREFA_SYSTEM},
         {"role": "user", "content": texto},
     ]
-    resultados: list[str] = []
+    resultados_por_ferramenta: dict[str, str] = {}
     for _ in range(MAX_TASK_ITERATIONS):
         resposta = cliente.chat(
             model=MODELO_TAREFAS,
@@ -577,7 +630,15 @@ def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[st
             # tools_registry decide sozinho se a ferramenta passa pelo
             # Permission Manager antes de rodar (ver tools_registry.py).
             resultado = tools_registry.executar_ferramenta(nome, args)
-            resultados.append(f"{nome}({args}):\n{resultado}")
+            # dict, não lista: se a MESMA ferramenta for chamada de novo
+            # (ex: buscar_arquivo com um termo mais específico primeiro,
+            # sem achar nada, e um termo mais genérico logo depois,
+            # achando) só a última sobrescreve — visto ao vivo mostrando
+            # as duas juntas, parecendo uma resposta contraditória ("não
+            # encontrei" bem antes de "encontrei 1 arquivo(s)") quando só
+            # a mais recente importa pro usuário. dict preserva a posição
+            # da primeira aparição, só troca o valor.
+            resultados_por_ferramenta[nome] = f"{nome}({args}):\n{resultado}"
             mensagens.append({"role": "tool", "tool_name": nome, "content": resultado})
             # list_files/buscar_arquivo são passos de DESCOBERTA — o
             # resultado deles costuma levar a uma chamada de acompanhamento
@@ -586,7 +647,7 @@ def _resolver_tarefa(texto: str, cliente: "ollama.Client", status_cb) -> list[st
             viu_descoberta = viu_descoberta or nome in ("list_files", "buscar_arquivo")
         if not viu_descoberta:
             break
-    return resultados
+    return list(resultados_por_ferramenta.values())
 
 
 # ── Janela ────────────────────────────────────────────────
@@ -688,6 +749,23 @@ class JanelaFlutuante:
         self._historico_conversa: list[dict] = []
         init_knowledge_db()  # widget.py roda sozinho, sem passar pelo app.py
 
+        # Limpa o Context Manager (context_manager.py) ao abrir o widget —
+        # achado em revisão de código: a própria docstring de clear_context
+        # já prometia isso ("roda no boot de cada processo"), mas nenhum
+        # boot chamava de verdade, então "último arquivo"/"última tarefa"
+        # sobrevivia indefinidamente entre execuções (dias depois, "abre
+        # ele" podia reabrir algo de uma sessão bem antiga).
+        #
+        # De propósito só AQUI, não em app.py: o contexto é compartilhado
+        # entre widget.py e o servidor mobile pelo mesmo sofos.db (mesmo
+        # session_id="default") — limpar também no boot do servidor
+        # apagaria o contexto do desktop toda vez que o servidor remoto for
+        # reiniciado (o que acontece bem mais vezes por sessão, via "abre o
+        # servidor remoto"), sem o widget ter reiniciado nem de longe. O
+        # widget é o processo "âncora" (fica aberto a sessão inteira), então
+        # é o boot dele que representa "Sofos começando do zero" de verdade.
+        context_manager.clear_context()
+
         # Estado da escuta contínua (ver _loop_escuta_continua) —
         # _voz_muda_ate existe pra ela nunca se auto-ouvir enquanto o
         # Sofos tá com áudio saindo pelas caixas de som (a checagem "tá
@@ -695,11 +773,23 @@ class JanelaFlutuante:
         # atributo local — ver comentário lá pro motivo).
         self._voz_mutado = False
         self._voz_muda_ate = 0.0
+        # Sinaliza a _loop_escuta_continua pra parar (checado entre um
+        # ciclo e outro) — ver fechar(), que espera a thread notar e sair
+        # ANTES de destruir a janela/derrubar o processo. Sem isso, visto
+        # ao vivo: fechar o widget com a thread ainda no meio de um
+        # stream.read() nativo (PortAudio/sounddevice) corria contra o
+        # processo sendo encerrado — Windows Event Viewer confirmou
+        # access violation dentro de libportaudio64bit.dll bem nessa
+        # janela de corrida (não durante escuta normal, como pareceu à
+        # primeira vista).
+        self._parar_escuta = threading.Event()
+        self._thread_escuta_continua = None
 
         import voz
         voz.definir_callback_estado_fala(self._callback_estado_fala)
         if ESCUTA_CONTINUA_ATIVADA:
-            threading.Thread(target=self._loop_escuta_continua, daemon=True).start()
+            self._thread_escuta_continua = threading.Thread(target=self._loop_escuta_continua, daemon=True)
+            self._thread_escuta_continua.start()
 
         largura_tela = win32api.GetSystemMetrics(0)  # SM_CXSCREEN
         pos_x = largura_tela - LARGURA_JANELA - MARGEM_TELA
@@ -820,8 +910,39 @@ class JanelaFlutuante:
         self._js_call("sofosSetState", "idle", "Histórico limpo.")
 
     def fechar(self):
+        # Sinaliza a escuta contínua (_loop_escuta_continua) pra parar e dá
+        # um tempo curto pra ela sair de fato — fechando o stream do
+        # PortAudio de forma limpa (stop()+close() via o "with" de
+        # voz.stream_continuo) ANTES da janela ser destruída/o processo
+        # encerrar. Achado ao vivo (não era o bug que parecia ser): fechar
+        # com a thread ainda presa num stream.read() nativo corria contra
+        # o processo sendo derrubado, e ISSO é o que batia o access
+        # violation dentro do PortAudio (libportaudio64bit.dll) — não um
+        # crash espontâneo em escuta normal, era sempre no fechamento.
+        #
+        # join(timeout=2) cobre o caso comum (ciclo de escuta ocioso, que
+        # checa a flag a cada fração de segundo) sem deixar "fechar"
+        # lento — se por azar fechou bem no meio de gravar uma fala real,
+        # a thread pode não notar a tempo, mas isso é raro comparado a
+        # "todo fechamento".
+        self._parar_escuta.set()
+        if self._thread_escuta_continua is not None:
+            self._thread_escuta_continua.join(timeout=2)
         if self.window:
             self.window.destroy()
+        # os._exit não dá flush no stdout sozinho (ao contrário de um
+        # sys.exit()/retorno normal) — sem isso, todo print console
+        # "preso" no buffer (stdout bufferizado por não ser um terminal
+        # de verdade) simplesmente sumia, nunca chegava a aparecer.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # os._exit em vez de deixar o interpretador desligar sozinho:
+        # pula o shutdown "arrumadinho" do Python (finalizar extensões C,
+        # descarregar DLLs em ordem) — exatamente a hora em que a corrida
+        # acontecia se sobrasse qualquer coisa nativa pendente, mesmo
+        # depois do join acima. Encerramento já é definitivo aqui, não
+        # tem nada pra salvar.
+        os._exit(0)
 
     def reiniciar_servidor(self):
         """Botão do quick-row (qa-servidor) — mesma ação de dizer
@@ -1220,7 +1341,20 @@ class JanelaFlutuante:
         # Checado ANTES do clique: "abre X" também bate no detector de
         # clique (clique.py), mas um alvo conhecido (arquivo/site/Sala do
         # Futuro) é sempre tarefa real, nunca um elemento pra clicar na tela.
-        if eh_pedido_de_tarefa(texto):
+        #
+        # "ou detectar_pedido_abrir_referencia"/"ou eh_pedido_de_sala_futuro"
+        # — achado testando ao vivo, os dois: eh_pedido_de_tarefa exige um
+        # ALVO_TAREFA concreto (substantivo tipo "arquivo"/"pasta" ou uma
+        # extensão). "abre ele" sozinho (sem nome nenhum, o caso de USO do
+        # Context Manager) e "verifica <módulo> <pessoa>" (sem "expansão"/
+        # "atividades" nem palavra-categoria nenhuma) não batiam em
+        # ALVO_TAREFA — os dois caíam mais pra frente no dispatch (fluxo
+        # normal/chat genérico) e nada acontecia de verdade.
+        if (
+            eh_pedido_de_tarefa(texto)
+            or reference_resolver.detectar_pedido_abrir_referencia(texto)
+            or eh_pedido_de_sala_futuro(texto)
+        ):
             threading.Thread(
                 target=self._executar_tarefa,
                 args=(texto,),
@@ -1283,11 +1417,11 @@ class JanelaFlutuante:
         perdia. Se o device cair (ex: fone USB desconectado), a thread
         tenta reabrir sozinha em vez de morrer de vez.
 
-        Roda a vida inteira do processo numa thread própria. Pausa (não
-        termina, e drena o que ficou gravado no buffer nesse meio tempo —
-        ver voz.descartar_audio_pendente) enquanto o usuário mutou pelo
-        botão do mic (alternar_mudo) ou enquanto o Sofos tá com áudio
-        saindo pelas caixas de som + uma janela curta depois
+        Roda a vida inteira do processo numa thread própria. Pausa DE
+        VERDADE (stop() nativo do PortAudio via voz.pausar_stream, não só
+        parar de ler — ver comentário lá do porquê) enquanto o usuário
+        mutou pelo botão do mic (alternar_mudo) ou enquanto o Sofos tá com
+        áudio saindo pelas caixas de som + uma janela curta depois
         (VOZ_POS_FALA_MUDO_SEGUNDOS) — evita ele se auto-ouvir pelo
         próprio eco (ver _callback_estado_fala)."""
         try:
@@ -1298,18 +1432,29 @@ class JanelaFlutuante:
 
         grace_ate = 0.0
         while True:
+            if self._parar_escuta.is_set():
+                return
             try:
                 with voz.stream_continuo() as stream:
                     while True:
+                        # Checado ANTES de qualquer coisa envolvendo o
+                        # stream — sair por aqui (dentro do "with") fecha
+                        # o PortAudio de forma limpa antes de fechar()
+                        # destruir a janela/derrubar o processo (ver
+                        # comentário em __init__ e em fechar()).
+                        if self._parar_escuta.is_set():
+                            return
+
                         if (
                             self._voz_mutado
                             or voz.esta_falando_ou_pendente()
                             or time.monotonic() < self._voz_muda_ate
                         ):
-                            voz.descartar_audio_pendente(stream)
+                            voz.pausar_stream(stream)
                             time.sleep(0.3)
                             continue
 
+                        voz.retomar_stream(stream)
                         try:
                             texto = voz.ouvir_continuo_do_stream(stream, espera_maxima=ESCUTA_CONTINUA_JANELA)
                         except Exception as e:
@@ -1532,7 +1677,11 @@ class JanelaFlutuante:
             self._executar_rota(texto)
             return
 
-        if eh_pedido_de_tarefa(texto):
+        if (
+            eh_pedido_de_tarefa(texto)
+            or reference_resolver.detectar_pedido_abrir_referencia(texto)
+            or eh_pedido_de_sala_futuro(texto)
+        ):
             self._executar_tarefa(texto)
             return
 

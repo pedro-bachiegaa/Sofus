@@ -12,6 +12,7 @@ import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import ollama
 
@@ -145,11 +146,13 @@ def comitar_aprendizado(caminho_relativo: str) -> str:
 
 # ── Sala do Futuro (projeto separado, servidor Flask local) ─
 # "Expansão (Noturno)" não é um script isolado — é uma rota dentro do
-# app.py desse projeto, acionada por um botão na página web depois que o
-# servidor (INICIAR.bat) já está de pé. Por segurança, o Sofos só garante
-# que o servidor está rodando e abre a página — quem clica no botão de
-# processar é o Pedro, não a automação sozinha (só quando "verificar" pede
-# explicitamente, ver open_sala_futuro).
+# app.py desse projeto. Pedido "só abrir" (sem "verificar") continua
+# abrindo a página no navegador, pra ser o Pedro quem clica — mas
+# "verificar" (2026-08-31) não abre navegador nenhum mais: chama
+# POST /api/expansao/processar DIRETO (ver open_sala_futuro), que já
+# aceita filtrar por curso (cursos=[...]) e tempos customizados
+# (tempo_leitura/tempo_leitura_texto) — só não tinha como pedir isso pelo
+# chat até agora.
 SALA_FUTURO_BAT = SOFOS_FILES_ROOT / "Projetos" / "sala-futuro-alerta" / "INICIAR.bat"
 SALA_FUTURO_URL = "http://127.0.0.1:5000"
 SALA_FUTURO_PORTA = 5000
@@ -168,6 +171,80 @@ PROGRESSO_PATH = SOFOS_FILES_ROOT / "Projetos" / "sala-futuro-alerta" / "progres
 # ("nenhuma pendência"). Com o progresso em tempo real já mostrando o que
 # está acontecendo, esperar mais tempo deixou de ser um problema de UX.
 TIMEOUT_VERIFICACAO_SEGUNDOS = 1800
+
+# "verifica o módulo X" filtra só aquele módulo/curso; "verifica ... N,M"
+# customiza os tempos (N segundos por item de leitura/arquivo, M segundos
+# por questão — mesmo nome dos campos tempo_leitura_texto/tempo_leitura
+# que POST /api/expansao/processar já aceita). Os comandos de sempre
+# ("verifica a expansão", sem módulo nem números) continuam significando
+# "verifica tudo, 60s/60s padrão" — sem mudança nenhuma nisso.
+_TEMPO_CUSTOMIZADO_PATTERN = re.compile(r"\b(\d{1,4})\s*,\s*(\d{1,4})\b")
+_GATILHO_MODULO = re.compile(
+    r"\bverific\w+\b\s*(?:o\s+m[oó]dulo|a\s+mat[eé]ria|o\s+curso)?\s*(?:de\s+)?",
+    re.IGNORECASE,
+)
+# Palavras que sozinhas NÃO contam como nome de módulo — são as próprias
+# frases genéricas que hoje significam "verifica tudo" (ex: "verifica a
+# expansão", "verifica se o Pedro tem pendência"). Sem essa lista, essas
+# frases de sempre virariam um filtro de módulo bogus (tipo "se tem
+# pendência") e a verificação rodaria vazia à toa em vez de tudo.
+#  "de" NÃO está aqui de propósito — apareceu num teste real com "Projeto
+#  de vida" (nome de módulo de verdade, "de" no meio) virando "projeto
+#  vida" (sem o "de") por causa dessa palavra estar na lista. O "de" logo
+#  depois de "verifica"/"a matéria"/"o curso" já é consumido pelo próprio
+#  _GATILHO_MODULO (grupo opcional "de\s+" no fim dele) — não precisa
+#  também filtrar aqui, e filtrar aqui quebra nomes reais com "de" no
+#  meio.
+_PALAVRAS_GENERICAS_MODULO = {
+    "a", "o", "as", "os", "expansao", "expansão", "sala", "do", "futuro", "noturno",
+    "atividade", "atividades", "se", "tem", "esta", "está", "tendo",
+    "pendencia", "pendência", "pendencias", "pendências", "pendente",
+    "pendentes", "alguma", "algum", "algo", "coisa", "nada", "tudo",
+    "todo", "toda", "todos", "todas", "materia", "matéria", "materias",
+    "matérias", "curso", "cursos", "modulo", "módulo", "modulos", "módulos",
+    "pra", "para", "mim", "favor", "por", "novo", "la", "lá",
+}
+
+
+def _extrair_modulo_e_tempos(texto: str, pessoa: str) -> tuple[str, int | None, int | None]:
+    """Extrai (nome_do_módulo, tempo_leitura_texto, tempo_leitura) de um
+    pedido de verificação. módulo="" quando não foi pedido um específico
+    (verifica tudo, comportamento de sempre). Tempos None quando não
+    customizados (a API usa 60s/60s por padrão nesse caso).
+
+    IMPORTANTE: não existe como o Sofos saber os nomes reais dos
+    módulos/cursos sem uma sessão do navegador ao vivo — a API do
+    sala-futuro-alerta não expõe uma listagem (só descobre os nomes
+    durante a própria automação) — então o texto extraído aqui precisa
+    bater EXATO (mesma grafia/maiúsculas do que aparece na plataforma)
+    com o nome do curso. Errar o nome não dá erro nenhum, só roda a
+    verificação vazia (0 atividades) sem aviso — por isso open_sala_futuro
+    sempre repete o nome entendido na confirmação, ANTES de esperar
+    minutos à toa."""
+    m_tempos = _TEMPO_CUSTOMIZADO_PATTERN.search(texto)
+    tempo_leitura_texto = tempo_leitura = None
+    resto = texto
+    if m_tempos:
+        tempo_leitura_texto = int(m_tempos.group(1))
+        tempo_leitura = int(m_tempos.group(2))
+        resto = (resto[: m_tempos.start()] + " " + resto[m_tempos.end() :]).strip()
+
+    m_gatilho = _GATILHO_MODULO.search(resto)
+    if not m_gatilho:
+        return "", tempo_leitura_texto, tempo_leitura
+
+    candidato = resto[m_gatilho.end():].strip(" ,.")
+    if pessoa:
+        candidato = re.sub(rf"\b{re.escape(pessoa)}\b", "", candidato, flags=re.IGNORECASE).strip()
+
+    palavras = [
+        p for p in re.findall(r"[a-zà-úA-ZÀ-Ú0-9]+", candidato)
+        if p.lower() not in _PALAVRAS_GENERICAS_MODULO
+    ]
+    if not palavras:
+        return "", tempo_leitura_texto, tempo_leitura
+    return " ".join(palavras), tempo_leitura_texto, tempo_leitura
+
 
 OPEN_SALA_FUTURO_TOOL = {
     "type": "function",
@@ -198,12 +275,33 @@ OPEN_SALA_FUTURO_TOOL = {
 }
 
 
-def _montar_url_sala_futuro(nome: str, verificar: bool) -> str:
+def _montar_url_sala_futuro(
+    nome: str,
+    verificar: bool = False,
+    modulo: str = "",
+    tempo_leitura_texto: int | None = None,
+    tempo_leitura: int | None = None,
+) -> str:
+    """`curso`/`tempoLeitura`/`tempoLeituraTexto` são lidos pelo
+    static/script.js do OUTRO projeto (2026-08-31) quando `auto=1` — ele
+    marca só o quadradinho do curso que bate (comparando sem diferenciar
+    maiúsculas/minúsculas contra os nomes reais, que só existem
+    hardcoded lá no HTML) e preenche os campos de tempo, ANTES de clicar
+    em "Verificar Expansão" sozinho. Diferente de pedir pro Sofos
+    adivinhar o nome exato (ver comentário em _extrair_modulo_e_tempos):
+    aqui quem compara é o JS, contra a lista real, e manda pra API o
+    `value` certo do checkbox — não o texto ouvido."""
     params = []
     if nome:
-        params.append(f"login={nome}")
+        params.append(f"login={quote(nome)}")
     if verificar:
         params.append("auto=1")
+    if modulo:
+        params.append(f"curso={quote(modulo)}")
+    if tempo_leitura_texto is not None:
+        params.append(f"tempoLeituraTexto={tempo_leitura_texto}")
+    if tempo_leitura is not None:
+        params.append(f"tempoLeitura={tempo_leitura}")
     return f"{SALA_FUTURO_URL}/?{'&'.join(params)}" if params else SALA_FUTURO_URL
 
 
@@ -269,40 +367,35 @@ def _esperar_resultado_verificacao(desde: float, status_cb=lambda msg: None) -> 
     return "Cliquei em Verificar Expansão, mas não vi o resultado terminar a tempo — confere direto na página."
 
 
-def open_sala_futuro(nome: str = "", verificar: bool = False, status_cb=lambda msg: None) -> str:
+def open_sala_futuro(
+    nome: str = "",
+    verificar: bool = False,
+    status_cb=lambda msg: None,
+    modulo: str = "",
+    tempo_leitura_texto: int | None = None,
+    tempo_leitura: int | None = None,
+) -> str:
+    """Abre a página do Sala do Futuro no navegador — sempre, mesmo pra
+    verificar (2026-08-31: voltou a ser via página, não uma chamada de
+    API direta, a pedido do Pedro — o JS de lá consegue casar o nome do
+    módulo contra a lista REAL de cursos sem diferenciar maiúsculas e
+    manda pra API o `value` certo do checkbox, mais confiável que o
+    Sofos adivinhar o nome exato às cegas — ver _montar_url_sala_futuro).
+
+    `verificar=False` só abre e preenche o login, pro Pedro clicar ele
+    mesmo. `verificar=True` já manda marcar só o módulo pedido (se veio
+    um — `modulo`), preencher os tempos customizados (se vieram —
+    `tempo_leitura_texto`/`tempo_leitura`) e clicar em "Verificar
+    Expansão" sozinho, tudo via query string que static/script.js (do
+    outro projeto) lê no carregamento — depois espera o resultado real
+    (ver _esperar_resultado_verificacao, que narra o progresso em tempo
+    real enquanto isso)."""
     desde = time.time()
     ja_estava_rodando = _porta_aberta("127.0.0.1", SALA_FUTURO_PORTA)
-    url = _montar_url_sala_futuro(nome, verificar)
-
-    if verificar and nome:
-        mensagem_ok = variar(
-            f"Abri o Sala do Futuro com o login de {nome} e cliquei em Verificar Expansão.",
-            f"Entrei com o login de {nome} e já mandei verificar a Expansão.",
-            f"Login de {nome} feito, Verificar Expansão acionado.",
-        )
-    elif nome:
-        mensagem_ok = variar(
-            f"Abri o Sala do Futuro com o login de {nome} — confere os campos.",
-            f"Sala do Futuro aberta com o login de {nome} — dá uma conferida nos campos.",
-            f"Abri e preenchi com o login de {nome}, só falta você conferir.",
-        )
-    else:
-        mensagem_ok = variar(
-            "Abri o Sala do Futuro — clica no botão de Expansão Noturno pra processar.",
-            "Sala do Futuro aberta — é só clicar em Expansão Noturno.",
-        )
 
     if not ja_estava_rodando:
         if not SALA_FUTURO_BAT.exists():
             return f"Não encontrei o INICIAR.bat em {SALA_FUTURO_BAT}."
-        if nome or verificar:
-            # app.py abre o navegador sozinho ~1s depois de subir — passamos
-            # login/auto por variável de ambiente pra ele já abrir com a URL
-            # certa, em vez de abrirmos de novo aqui (duplicaria a aba).
-            if nome:
-                os.environ["SOFOS_LOGIN_PADRAO"] = nome
-            if verificar:
-                os.environ["SOFOS_LOGIN_AUTO"] = "1"
         os.startfile(SALA_FUTURO_BAT)
         subiu = False
         for _ in range(20):
@@ -312,17 +405,33 @@ def open_sala_futuro(nome: str = "", verificar: bool = False, status_cb=lambda m
                 break
         if not subiu:
             return "Iniciei o Sala do Futuro, mas o servidor não respondeu a tempo."
-        if verificar:
-            return f"{mensagem_ok} {_esperar_resultado_verificacao(desde, status_cb)}"
-        return mensagem_ok
+        time.sleep(1)  # folga pro Flask aceitar conexão HTTP logo depois da porta abrir
 
+    url = _montar_url_sala_futuro(nome, verificar, modulo, tempo_leitura_texto, tempo_leitura)
     try:
         webbrowser.open(url)
     except Exception as exc:
-        return f"Servidor já estava rodando, mas não consegui abrir o navegador: {exc}"
-    if verificar:
-        return f"{mensagem_ok} {_esperar_resultado_verificacao(desde, status_cb)}"
-    return mensagem_ok
+        return f"Não consegui abrir o navegador: {exc}"
+
+    if not verificar:
+        if nome:
+            return variar(
+                f"Abri o Sala do Futuro com o login de {nome} — confere os campos.",
+                f"Sala do Futuro aberta com o login de {nome} — dá uma conferida nos campos.",
+                f"Abri e preenchi com o login de {nome}, só falta você conferir.",
+            )
+        return variar(
+            "Abri o Sala do Futuro — clica no botão de Expansão Noturno pra processar.",
+            "Sala do Futuro aberta — é só clicar em Expansão Noturno.",
+        )
+
+    partes = [f"Abri o Sala do Futuro com o login de {nome or 'Pedro'} e mandei verificar"]
+    if modulo:
+        partes.append(f"só o módulo '{modulo}'")
+    if tempo_leitura_texto is not None or tempo_leitura is not None:
+        partes.append(f"com {tempo_leitura_texto or 60}s de leitura e {tempo_leitura or 60}s por questão")
+    mensagem_inicio = ", ".join(partes) + "..."
+    return f"{mensagem_inicio} {_esperar_resultado_verificacao(desde, status_cb)}"
 
 
 # Login de cada pessoa pro Sala do Futuro (RA/Dígito/Senha), um .txt por
@@ -545,16 +654,38 @@ def eh_pedido_de_tarefa(texto: str) -> bool:
     return bool(VERBO_TAREFA.search(texto) and ALVO_TAREFA.search(texto))
 
 
+def eh_pedido_de_sala_futuro(texto: str) -> bool:
+    """Gatilho de Sala do Futuro/Expansão — usado pelo dispatch de
+    widget.py/llm_client.py pra decidir se abre caminho pro
+    _resolver_tarefa (que chama resolver_sala_futuro por dentro).
+    Existe separado de eh_pedido_de_tarefa (o gatilho genérico de
+    arquivo/pasta/script/site) porque "verifica <módulo> <pessoa>" não
+    tem NENHUMA palavra-categoria de ALVO_TAREFA nem necessariamente
+    "expansão"/"sala do futuro"/"atividades" — só "verifica" + o nome de
+    alguém com login cadastrado (Logins/<nome>.txt) já é sinal
+    suficiente. Achado ao vivo: "verificar aprofundamento em geografia
+    pedro" caía direto no chat genérico do Ollama (que inventava uma
+    resposta) sem nunca tentar verificar nada de verdade, porque nem
+    ALVO_TAREFA nem SALA_FUTURO_PATTERN batiam nessa frase."""
+    if SALA_FUTURO_PATTERN.search(texto) or eh_script_generico(texto):
+        return True
+    return bool(VERIFICAR_PATTERN.search(texto) and extrair_pessoa(texto))
+
+
 def resolver_sala_futuro(texto: str, status_cb) -> str | None:
     """Se o texto é sobre Sala do Futuro/Expansão/script genérico, resolve
     determinísticamente (sem passar pelo modelo) e retorna o resultado
     formatado. Retorna None se o texto não é sobre isso."""
-    if not (SALA_FUTURO_PATTERN.search(texto) or eh_script_generico(texto)):
+    if not eh_pedido_de_sala_futuro(texto):
         return None
     pessoa = extrair_pessoa(texto)
     verificar = bool(VERIFICAR_PATTERN.search(texto))
+    modulo, tempo_leitura_texto, tempo_leitura = _extrair_modulo_e_tempos(texto, pessoa)
     status_cb("Executando open_sala_futuro...")
-    resultado = open_sala_futuro(pessoa, verificar, status_cb)
+    resultado = open_sala_futuro(
+        pessoa, verificar, status_cb,
+        modulo=modulo, tempo_leitura_texto=tempo_leitura_texto, tempo_leitura=tempo_leitura,
+    )
     # RA/Dígito/Senha sempre voltam no texto (útil pra conferir depois,
     # verificação ou não) — mas nunca são falados por padrão, dado
     # sensível (ver voz._remover_login_sala_futuro). Se quiser ouvir, é só
