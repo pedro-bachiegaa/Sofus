@@ -80,38 +80,43 @@ class ItemRotina:
     tolerancia_sync_min: int = _TOLERANCIA_MINUTOS_PADRAO
 
 
-# Valores confirmados pelo Pedro (2026-09-02): escola/curso R$5,80 (já
-# fixo desde antes), metrô R$5,92 (ida e volta), ônibus R$6,40 (só na
-# volta — o pai leva até o metrô na ida, nunca há ônibus de ida).
+# Valores/horários confirmados pelo Pedro (2026-09-02, revisado no mesmo
+# dia): escola/curso R$5,80, metrô R$5,92 (ida e volta), ônibus R$6,40 (só
+# na volta — o pai leva até o metrô na ida, nunca há ônibus de ida). Curso
+# de quinta é o Jovem Aprendiz (manhã, 08:00-12:00), não tem nada a ver com
+# o trabalho de seg/qua (tarde) nem com a escola (agora à noite, 18:40,
+# inclusive quinta).
 _ITENS: list[ItemRotina] = [
+    ItemRotina("seg_trabalho_metro_ida", SEGUNDA, "metro", "ida", "metrô (ida pro trabalho)",
+               "trans", ("metro", "metrô"), "07:00", valor_esperado=5.92),
+    ItemRotina("seg_trabalho_metro_volta", SEGUNDA, "metro", "volta", "metrô (volta do trabalho)",
+               "trans", ("metro", "metrô"), "14:30", valor_esperado=5.92),
+    ItemRotina("seg_trabalho_onibus_volta", SEGUNDA, "onibus", "volta", "ônibus (volta do trabalho)",
+               "trans", ("onibus", "ônibus"), "15:00", valor_esperado=6.40),
     ItemRotina("seg_escola", SEGUNDA, "escola", None, "transporte da escola",
-               "edu", ("escola",), "13:00", valor_esperado=5.80),
-    ItemRotina("seg_metro_ida", SEGUNDA, "metro", "ida", "metrô (ida pro trabalho)",
-               "trans", ("metro", "metrô"), "11:00", valor_esperado=5.92),
-    ItemRotina("seg_metro_volta", SEGUNDA, "metro", "volta", "metrô (volta do trabalho)",
-               "trans", ("metro", "metrô"), "19:00", valor_esperado=5.92),
-    ItemRotina("seg_onibus_volta", SEGUNDA, "onibus", "volta", "ônibus (volta do trabalho)",
-               "trans", ("onibus", "ônibus"), "19:00", valor_esperado=6.40),
+               "edu", ("escola",), "18:40", valor_esperado=5.80),
 
     ItemRotina("ter_escola", TERCA, "escola", None, "transporte da escola",
-               "edu", ("escola",), "13:00", valor_esperado=5.80),
+               "edu", ("escola",), "18:40", valor_esperado=5.80),
 
+    ItemRotina("qua_trabalho_metro_ida", QUARTA, "metro", "ida", "metrô (ida pro trabalho)",
+               "trans", ("metro", "metrô"), "07:00", valor_esperado=5.92),
+    ItemRotina("qua_trabalho_metro_volta", QUARTA, "metro", "volta", "metrô (volta do trabalho)",
+               "trans", ("metro", "metrô"), "14:30", valor_esperado=5.92),
+    ItemRotina("qua_trabalho_onibus_volta", QUARTA, "onibus", "volta", "ônibus (volta do trabalho)",
+               "trans", ("onibus", "ônibus"), "15:00", valor_esperado=6.40),
     ItemRotina("qua_escola", QUARTA, "escola", None, "transporte da escola",
-               "edu", ("escola",), "13:00", valor_esperado=5.80),
-    ItemRotina("qua_metro_ida", QUARTA, "metro", "ida", "metrô (ida pro trabalho)",
-               "trans", ("metro", "metrô"), "11:00", valor_esperado=5.92),
-    ItemRotina("qua_metro_volta", QUARTA, "metro", "volta", "metrô (volta do trabalho)",
-               "trans", ("metro", "metrô"), "19:00", valor_esperado=5.92),
-    ItemRotina("qua_onibus_volta", QUARTA, "onibus", "volta", "ônibus (volta do trabalho)",
-               "trans", ("onibus", "ônibus"), "19:00", valor_esperado=6.40),
+               "edu", ("escola",), "18:40", valor_esperado=5.80),
 
     ItemRotina("qui_curso_ida", QUINTA, "curso", "ida", "transporte do curso (ida)",
-               "edu", ("curso",), "19:30", valor_esperado=5.80, tolerancia_sync_min=30),
+               "edu", ("curso",), "08:00", valor_esperado=5.80, tolerancia_sync_min=30),
     ItemRotina("qui_curso_volta", QUINTA, "curso", "volta", "transporte do curso (volta)",
-               "edu", ("curso",), "22:00", valor_esperado=5.80, tolerancia_sync_min=30),
+               "edu", ("curso",), "12:00", valor_esperado=5.80, tolerancia_sync_min=30),
+    ItemRotina("qui_escola", QUINTA, "escola", None, "transporte da escola",
+               "edu", ("escola",), "18:40", valor_esperado=5.80),
 
     ItemRotina("sex_escola", SEXTA, "escola", None, "transporte da escola",
-               "edu", ("escola",), "13:00", valor_esperado=5.80),
+               "edu", ("escola",), "18:40", valor_esperado=5.80),
 ]
 
 ROTINA_SEMANAL: dict[int, list[ItemRotina]] = {}

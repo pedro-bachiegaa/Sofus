@@ -461,6 +461,8 @@ APELIDOS_PESSOA = {
     "cauê": "Caue",
     "preto": "Pedro",    # confundido com "Pedro" nos testes anteriores
     "sofia": "Sophia",   # grafia em português, sem H e com F em vez de PH
+    "igor": "Ygor",      # "Y" se pronuncia como "I" em português — Whisper
+                         # nunca vai transcrever o "Y" do jeito que está escrito
 }
 
 
