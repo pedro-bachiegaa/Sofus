@@ -345,9 +345,15 @@ def talvez_mencao_pendencia(agora: datetime | None = None) -> str | None:
 # ── Camada 1: "isso aconteceu?" (linguagem natural, sem LLM) ─────────
 
 _CONFIRMA_TUDO = re.compile(r"\b(sim|foi normal|pode registrar)\b|(?<!n[ãa]o )\bfui\b", re.IGNORECASE)
+# "não" sozinho precisa contar como negação completa, igual "sim" sozinho já
+# conta como confirmação completa (_CONFIRMA_TUDO acima) — sem isso, um
+# "não" seco não batia em nada aqui, caía no chat genérico e o modelo
+# inventava uma resposta sem relação nenhuma com a pergunta (achado ao
+# vivo: pergunta sobre ônibus perdido, resposta "não", e o Ollama devolveu
+# um parágrafo sobre o processador do PlayStation 2).
 _NEGA_TUDO = re.compile(
     r"\b(n[ãa]o fui|faltei|n[ãa]o teve aula|n[ãa]o tive aula|cancelaram|"
-    r"fiquei em casa|home office|feriado)\b",
+    r"fiquei em casa|home office|feriado|n[ãa]o)\b",
     re.IGNORECASE,
 )
 

@@ -1527,7 +1527,19 @@ class JanelaFlutuante:
 
                         grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
                         if not resto:
-                            continue  # só disse "Sofos" sozinho — espera o pedido dentro da janela de graça
+                            # Só disse "Sofos" sozinho — confirma em voz que
+                            # está ouvindo (pedido do Pedro: sem isso ficava
+                            # em silêncio total e não dava pra saber se
+                            # funcionou) e mantém a janela de graça aberta
+                            # pro pedido vir a seguir, sem repetir a palavra
+                            # de ativação — a próxima gravação já usa a
+                            # detecção de silêncio de sempre (ver
+                            # voz.ouvir_continuo_do_stream) pra só parar
+                            # quando o Pedro parar de falar.
+                            self._mostrar("sistema", "Sofos: Estou ouvindo...\n\n")
+                            if VOZ_ATIVADA:
+                                voz.falar("Estou ouvindo.")
+                            continue
 
                         self._mostrar("destaque", f"Você (voz): {resto}\n")
                         self._talvez_saudar_retorno()
