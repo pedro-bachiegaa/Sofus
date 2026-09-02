@@ -354,6 +354,45 @@ def marcar_resumo_dado(hoje_iso: str) -> None:
     conn.close()
 
 
+# ── Personalidade (personality.py) — última interação com o Sofos ───────
+# Único dado que precisa sobreviver entre processos (widget.py e o
+# servidor mobile rodam separados, só compartilham este banco) — o
+# histórico de saudações recentes (pra não repetir) fica em memória
+# dentro do próprio personality.py, por processo, de propósito: não vale
+# a complexidade de coordenar isso entre os dois processos só por causa
+# de um efeito cosmético. Mesmo padrão de linha única (id=1) de
+# resumo_diario acima — db.py só persiste o que já vem calculado, quem
+# decide "agora" é sempre quem chama.
+
+def init_personality_state_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS personality_state (id INTEGER PRIMARY KEY CHECK (id = 1), ultima_interacao TEXT)"
+    )
+    conn.commit()
+    conn.close()
+
+
+def obter_ultima_interacao() -> str | None:
+    init_personality_state_db()
+    conn = get_connection()
+    row = conn.execute("SELECT ultima_interacao FROM personality_state WHERE id = 1").fetchone()
+    conn.close()
+    return row["ultima_interacao"] if row else None
+
+
+def marcar_interacao_agora(quando_iso: str) -> None:
+    init_personality_state_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO personality_state (id, ultima_interacao) VALUES (1, ?) "
+        "ON CONFLICT(id) DO UPDATE SET ultima_interacao = excluded.ultima_interacao",
+        (quando_iso,),
+    )
+    conn.commit()
+    conn.close()
+
+
 # ── Lista de tarefas sem prazo (tarefas_pessoais.py) ─────────────────────
 # Diferente de lembretes.py: sem hora nenhuma, só "adiciona/tira da
 # lista" — cobre o "lembra que X" que o lembretes.py rejeita de propósito

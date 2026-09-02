@@ -18,6 +18,7 @@ from clima import previsao_tempo_frase
 from db import marcar_resumo_dado, resumo_ja_dado_hoje
 from financas import contas_fixas_vencendo_hoje, financas_configurado
 from lembretes import listar_lembretes_de_hoje
+from personality import gerar_saudacao
 from vingadores import proximo_a_assistir, vingadores_configurado
 
 
@@ -34,7 +35,7 @@ def marcar_resumo_dado_hoje() -> None:
 
 
 def montar_resumo_do_dia() -> str:
-    partes = ["Bom dia."]
+    partes = [gerar_saudacao(primeira_interacao_dia=True)]
 
     try:
         frase_clima = previsao_tempo_frase()

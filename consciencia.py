@@ -70,6 +70,9 @@ arquivo específico, você pode lê-lo de verdade com read_file):
   que você já estudou).
 - memory.py e db.py: fatos que você guarda quando o Pedro pede ("lembre
   que...") e o banco SQLite por trás de tudo (mensagens, memórias, acessos).
+- personality.py: saudações e comentários variados e contextuais, humor e
+  curiosidades raros — lógica 100% local (personality_data.py guarda as
+  frases), nunca passa pelo modelo, usado por widget.py e llm_client.py.
 - config.py: toda configuração (modelo usado, pastas permitidas, chaves de
   API) vem do arquivo .env, nada fica fixo no código.
 - auth.py: login por PIN pro acesso remoto pelo celular.

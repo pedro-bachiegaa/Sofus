@@ -44,6 +44,7 @@ import clique
 import agente
 import context_manager
 import permissions
+import personality
 import reference_resolver
 import tools_registry
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
@@ -877,19 +878,32 @@ class JanelaFlutuante:
         threading.Thread(target=self._dar_resumo_do_dia_se_ainda_nao_deu, daemon=True).start()
 
     def _dar_resumo_do_dia_se_ainda_nao_deu(self):
-        """Uma vez por dia (ver resumo.py/db.py) — junta lembretes de
-        hoje, contas fixas vencendo e o próximo da maratona MCU numa fala
-        só, ao abrir o widget. Roda em thread pra não travar pronto()
-        esperando o Firestore do Nexo/Doomsday responder."""
+        """Sempre fala alguma coisa ao abrir o widget — o resumo do dia
+        completo (lembretes de hoje, contas fixas vencendo, próximo da
+        maratona MCU) na primeira abertura do dia (ver resumo.py/db.py),
+        ou só uma saudação curta e variada (personality.py) nas aberturas
+        seguintes no mesmo dia. Antes só o primeiro caso falava algo —
+        reabrir o widget várias vezes no mesmo dia ficava em silêncio
+        total, sem reconhecer que o Pedro voltou. Roda em thread pra não
+        travar pronto() esperando o Firestore do Nexo/Doomsday responder.
+
+        registrar_interacao() aqui (não só dentro de
+        talvez_saudacao_de_retorno) garante que a PRIMEIRA mensagem
+        digitada/falada depois do boot sempre caia no limiar mínimo de
+        gap (ver personality._GAP_MINIMO_SEGUNDOS) e fique em silêncio —
+        sem isso, a saudação do boot e a resposta à primeira mensagem
+        competiriam pela vez de falar."""
         try:
-            if not deve_dar_resumo_hoje():
-                return
-            resultado = montar_resumo_do_dia()
+            if deve_dar_resumo_hoje():
+                resultado = montar_resumo_do_dia()
+                marcar_resumo_dado_hoje()
+            else:
+                resultado = personality.gerar_saudacao(primeira_interacao_dia=False)
+            personality.registrar_interacao()
             self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
             if VOZ_ATIVADA:
                 import voz
                 voz.falar(resultado)
-            marcar_resumo_dado_hoje()
         except Exception as e:
             self._print_console(f"[resumo] erro ao montar resumo do dia: {e}")
 
@@ -897,7 +911,24 @@ class JanelaFlutuante:
         texto = (texto or "").strip()
         if not texto:
             return
+        self._talvez_saudar_retorno()
         self._processar_texto(texto)
+
+    def _talvez_saudar_retorno(self):
+        """Chamado nas duas bordas de entrada de mensagem (aqui e no
+        despacho da escuta contínua) — nunca dentro de _processar_texto/
+        _processar_texto_interno, que recursam em si mesmas pro comando
+        "de novo" e disparariam a saudação duas vezes nesse caso.
+        personality.talvez_saudacao_de_retorno() já decide sozinho se o
+        intervalo desde a última interação justifica dizer algo (None a
+        maior parte do tempo, numa conversa contínua)."""
+        saudacao = personality.talvez_saudacao_de_retorno()
+        if not saudacao:
+            return
+        self._mostrar("sistema", f"Sofos: {saudacao}\n\n")
+        if VOZ_ATIVADA:
+            import voz
+            voz.falar(saudacao)
 
     def alternar_mudo(self):
         """Botão do mic — não é mais push-to-talk (ver
@@ -1487,6 +1518,7 @@ class JanelaFlutuante:
                             continue  # só disse "Sofos" sozinho — espera o pedido dentro da janela de graça
 
                         self._mostrar("destaque", f"Você (voz): {resto}\n")
+                        self._talvez_saudar_retorno()
                         self._desabilitar_botoes()
                         try:
                             self._processar_texto_interno(resto)

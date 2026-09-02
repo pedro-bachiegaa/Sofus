@@ -37,6 +37,7 @@ from lembretes import (
     resolver_listar_lembretes,
 )
 from memory import get_memory_block
+from personality import talvez_saudacao_de_retorno
 from tarefas import (
     bloco_aprendizados,
     bloco_data_hora,
@@ -419,6 +420,19 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     system_message = _build_system_message(user_message)
 
     full_reply_parts: list[str] = []
+
+    # Saudação de "voltei depois de um tempo" (personality.py) — antes de
+    # qualquer branch abaixo, pra valer independente de qual delas acaba
+    # respondendo de verdade. talvez_saudacao_de_retorno() já decide
+    # sozinho se o intervalo justifica (None na maior parte das mensagens,
+    # numa conversa contínua) — não dispara em toda conexão HTTP, só
+    # quando o gap desde a última interação (qualquer interface) realmente
+    # justifica.
+    saudacao = talvez_saudacao_de_retorno()
+    if saudacao:
+        full_reply_parts.append(saudacao)
+        yield ("text", saudacao + "\n\n")
+        save_message("assistant", saudacao)
 
     # Confirmação de ação pendente do Permission Manager (ver permissions.py)
     # — ex: o modelo pediu pra mandar um arquivo por e-mail, ficou esperando
