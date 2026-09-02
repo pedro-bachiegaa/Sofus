@@ -73,6 +73,11 @@ arquivo específico, você pode lê-lo de verdade com read_file):
 - personality.py: saudações e comentários variados e contextuais, humor e
   curiosidades raros — lógica 100% local (personality_data.py guarda as
   frases), nunca passa pelo modelo, usado por widget.py e llm_client.py.
+- rotina.py: sua noção da rotina semanal do Pedro (escola, trabalho,
+  curso) — nunca assume que algo esperado aconteceu, só detecta ausência
+  de gasto correspondente já registrado no Nexo (financas.py) e pergunta
+  antes de qualquer coisa; registrar um gasto detectado como ausente
+  passa pelo Permission Manager como qualquer outra ação relevante.
 - config.py: toda configuração (modelo usado, pastas permitidas, chaves de
   API) vem do arquivo .env, nada fica fixo no código.
 - auth.py: login por PIN pro acesso remoto pelo celular.

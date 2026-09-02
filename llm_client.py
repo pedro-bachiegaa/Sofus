@@ -7,6 +7,7 @@ import ollama
 
 import permissions
 import reference_resolver
+import rotina
 import tools_registry
 from agenda import (
     eh_pedido_de_agenda_hoje,
@@ -415,6 +416,23 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
 
 def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
     """Yields (kind, value) pairs: ("text", chunk) or ("status", tool_name)."""
+    yield from _stream_reply_impl(user_message)
+    # Menção de pendência de rotina (rotina.py) — só DEPOIS da resposta
+    # real estar completa, nunca antes (diferente da saudação acima):
+    # "responde minha pergunta primeiro, pendência depois" é pedido
+    # explícito do Pedro. Ponto único, funciona igual não importa qual
+    # branch abaixo respondeu de verdade — sem precisar tocar em cada
+    # um dos ~30 returns internos de _stream_reply_impl.
+    try:
+        mencao = rotina.talvez_mencao_pendencia()
+    except Exception:
+        mencao = None
+    if mencao:
+        yield ("text", "\n\n" + mencao)
+        save_message("assistant", mencao)
+
+
+def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
     save_message("user", user_message)
     recent_history = get_all_messages()[-HISTORY_LIMIT:]
     system_message = _build_system_message(user_message)
@@ -454,6 +472,23 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
             yield ("text", resultado)
             save_message("assistant", resultado)
             return
+
+    # Resposta a uma pendência de rotina em aberto (rotina.py) — "não fui",
+    # "meu pai me buscou", "sim"... Checado logo depois do Permission
+    # Manager (mesma prioridade: os dois são "isso é resposta a uma
+    # pergunta minha?") e antes de qualquer outro despacho. Só consome a
+    # mensagem se realmente bater num padrão reconhecido — texto não
+    # reconhecido segue pro fluxo normal abaixo, intocado.
+    try:
+        if rotina.eh_resposta_a_pendencia(user_message):
+            resultado_rotina = rotina.processar_resposta_pendencia(user_message)
+            if resultado_rotina:
+                full_reply_parts.append(resultado_rotina)
+                yield ("text", resultado_rotina)
+                save_message("assistant", resultado_rotina)
+                return
+    except Exception:
+        pass
 
     # "aprende/documenta/anota que X" nunca passa pela escolha do modelo —
     # regex determinística, sem chance dele inventar o fato. Sem fluxo de

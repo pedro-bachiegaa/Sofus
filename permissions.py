@@ -100,6 +100,11 @@ registrar("external.email", Nivel.CONFIRMAR, "Mandar e-mail")
 registrar("external.messages", Nivel.CONFIRMAR, "Mandar mensagem (chat, SMS...)")
 registrar("external.purchases", Nivel.BLOQUEADO, "Fazer uma compra")
 
+registrar("financas.registrar_gasto_rotina", Nivel.CONFIRMAR,
+          "Registrar um gasto de rotina detectado como ausente")
+registrar("rotina.alterar_excecao_permanente", Nivel.CONFIRMAR,
+          "Atualizar a rotina permanente de um dia da semana")
+
 
 def nivel_efetivo(acao: str) -> Nivel:
     """Nível padrão da taxonomia, a não ser que o Pedro tenha sobrescrito

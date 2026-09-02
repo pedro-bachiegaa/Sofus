@@ -393,6 +393,176 @@ def marcar_interacao_agora(quando_iso: str) -> None:
     conn.close()
 
 
+# ── Rotina (rotina.py) — expectativas de rotina x gastos reais ──────────
+# Três tabelas: rotina_status é o estado real (PENDENTE/CONFIRMADO/
+# REGISTRADO/NAO_OCORREU/IGNORADO por data+item, uma linha por dia — nunca
+# reabre um status terminal sozinho); rotina_excecoes_permanentes desliga
+# um item específico de um dia da semana pra sempre (ex: "toda quarta meu
+# pai busca"); rotina_periodos_suspensos suprime TUDO num intervalo de
+# datas (férias, sem aula até tal dia). db.py só persiste o que rotina.py
+# já decidiu — nenhuma lógica de rotina mora aqui.
+
+def init_rotina_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rotina_status (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            data TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            criado_em TEXT NOT NULL,
+            ultima_pergunta_em TEXT,
+            tentativas INTEGER NOT NULL DEFAULT 0,
+            resolvido_em TEXT,
+            observacao TEXT,
+            UNIQUE(data, item_id)
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def obter_status_item(data: str, item_id: str) -> dict | None:
+    init_rotina_db()
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT * FROM rotina_status WHERE data = ? AND item_id = ?", (data, item_id)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def listar_status_do_dia(data: str) -> list[dict]:
+    init_rotina_db()
+    conn = get_connection()
+    rows = conn.execute("SELECT * FROM rotina_status WHERE data = ?", (data,)).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def criar_pendencia(data: str, item_id: str, quando_iso: str) -> None:
+    init_rotina_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO rotina_status (data, item_id, status, criado_em) VALUES (?, ?, 'pendente', ?) "
+        "ON CONFLICT(data, item_id) DO NOTHING",
+        (data, item_id, quando_iso),
+    )
+    conn.commit()
+    conn.close()
+
+
+def marcar_pergunta_feita(data: str, item_id: str, quando_iso: str) -> None:
+    init_rotina_db()
+    conn = get_connection()
+    conn.execute(
+        "UPDATE rotina_status SET ultima_pergunta_em = ?, tentativas = tentativas + 1 "
+        "WHERE data = ? AND item_id = ?",
+        (quando_iso, data, item_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def marcar_status(data: str, item_id: str, status: str, quando_iso: str, observacao: str | None = None) -> None:
+    """Se ainda não existir linha pra esse data+item (ex: resolveu direto
+    sem passar por criar_pendencia — transação já encontrada na primeira
+    checagem), cria na hora com esse status já final."""
+    init_rotina_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO rotina_status (data, item_id, status, criado_em, resolvido_em, observacao) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(data, item_id) DO UPDATE SET "
+        "status = excluded.status, resolvido_em = excluded.resolvido_em, observacao = excluded.observacao",
+        (data, item_id, status, quando_iso, quando_iso, observacao),
+    )
+    conn.commit()
+    conn.close()
+
+
+def init_rotina_excecoes_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rotina_excecoes_permanentes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            weekday INTEGER NOT NULL,
+            item_id TEXT NOT NULL,
+            criado_em TEXT NOT NULL,
+            ativo INTEGER NOT NULL DEFAULT 1,
+            UNIQUE(weekday, item_id)
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def criar_excecao_permanente(weekday: int, item_id: str, quando_iso: str) -> None:
+    init_rotina_excecoes_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO rotina_excecoes_permanentes (weekday, item_id, criado_em, ativo) VALUES (?, ?, ?, 1) "
+        "ON CONFLICT(weekday, item_id) DO UPDATE SET ativo = 1",
+        (weekday, item_id, quando_iso),
+    )
+    conn.commit()
+    conn.close()
+
+
+def excecao_permanente_ativa(weekday: int, item_id: str) -> bool:
+    init_rotina_excecoes_db()
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT ativo FROM rotina_excecoes_permanentes WHERE weekday = ? AND item_id = ?",
+        (weekday, item_id),
+    ).fetchone()
+    conn.close()
+    return bool(row and row["ativo"])
+
+
+def init_rotina_periodos_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rotina_periodos_suspensos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            data_inicio TEXT NOT NULL,
+            data_fim TEXT NOT NULL,
+            motivo TEXT,
+            criado_em TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def criar_periodo_suspenso(data_inicio: str, data_fim: str, motivo: str | None, quando_iso: str) -> None:
+    init_rotina_periodos_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO rotina_periodos_suspensos (data_inicio, data_fim, motivo, criado_em) VALUES (?, ?, ?, ?)",
+        (data_inicio, data_fim, motivo, quando_iso),
+    )
+    conn.commit()
+    conn.close()
+
+
+def esta_em_periodo_suspenso(data_iso: str) -> bool:
+    init_rotina_periodos_db()
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT 1 FROM rotina_periodos_suspensos WHERE data_inicio <= ? AND data_fim >= ? LIMIT 1",
+        (data_iso, data_iso),
+    ).fetchone()
+    conn.close()
+    return row is not None
+
+
 # ── Lista de tarefas sem prazo (tarefas_pessoais.py) ─────────────────────
 # Diferente de lembretes.py: sem hora nenhuma, só "adiciona/tira da
 # lista" — cobre o "lembra que X" que o lembretes.py rejeita de propósito

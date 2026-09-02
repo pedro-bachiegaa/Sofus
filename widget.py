@@ -46,6 +46,7 @@ import context_manager
 import permissions
 import personality
 import reference_resolver
+import rotina
 import tools_registry
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from banco import eh_pergunta_sobre_dados, resolver_pergunta_dados
@@ -782,6 +783,13 @@ class JanelaFlutuante:
         # atributo local — ver comentário lá pro motivo).
         self._voz_mutado = False
         self._voz_muda_ate = 0.0
+        # _tarefa_em_andamento (setado em _desabilitar_botoes/limpo em
+        # _habilitar_botoes) e _em_mencao_pendencia (guard contra recursão
+        # infinita: _mostrar chama _talvez_anexar_mencao_pendencia, que
+        # pode chamar _mostrar de novo pra falar a própria menção) —
+        # ver rotina.py / _talvez_anexar_mencao_pendencia.
+        self._tarefa_em_andamento = False
+        self._em_mencao_pendencia = False
         # Sinaliza a _loop_escuta_continua pra parar (checado entre um
         # ciclo e outro) — ver fechar(), que espera a thread notar e sair
         # ANTES de destruir a janela/derrubar o processo. Sem isso, visto
@@ -1079,6 +1087,10 @@ class JanelaFlutuante:
                 self._mostrar("aviso", f"Sofos: {permissions.cancelar_pendente()}\n\n")
                 self._atualizar_status("Pronto.")
                 return
+
+        # ── Caso 1d: Resposta a pendência de rotina (rotina.py) ──
+        if self._tratar_resposta_pendencia_rotina(texto):
+            return
 
         # ── Caso 2: Aprendizado ("aprende que X") ──────────
         fato = extrair_aprendizado(texto)
@@ -1589,6 +1601,9 @@ class JanelaFlutuante:
                 self._mostrar("aviso", f"Sofos: {permissions.cancelar_pendente()}\n\n")
                 self._atualizar_status("Pronto.")
                 return
+
+        if self._tratar_resposta_pendencia_rotina(texto):
+            return
 
         fato = extrair_aprendizado(texto)
         if fato:
@@ -2648,6 +2663,27 @@ class JanelaFlutuante:
         self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
         self._atualizar_status("Pronto.")
 
+    def _tratar_resposta_pendencia_rotina(self, texto: str) -> bool:
+        """Resolve uma resposta a uma pendência de rotina em aberto
+        (rotina.py) — "não fui", "meu pai me buscou", "sim"... Devolve
+        True se a mensagem foi consumida (já mostrou/falou a resposta,
+        quem chamou deve retornar sem despachar mais nada), False se não
+        era resposta a nada (segue o despacho normal, texto intocado)."""
+        try:
+            if not rotina.eh_resposta_a_pendencia(texto):
+                return False
+            resultado = rotina.processar_resposta_pendencia(texto)
+        except Exception:
+            return False
+        if not resultado:
+            return False
+        self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+        self._atualizar_status("Pronto.")
+        if VOZ_ATIVADA:
+            import voz
+            voz.falar(resultado)
+        return True
+
     # ── Utilitários ────────────────────────────────────────
 
     def _observar_chat_mobile(self):
@@ -2707,6 +2743,10 @@ class JanelaFlutuante:
                 checar_tasks_e_executar()
             except Exception as e:
                 self._print_console(f"[tasks] erro ao checar tarefas agendadas: {e}")
+            try:
+                rotina.reconciliar_hoje()
+            except Exception as e:
+                self._print_console(f"[rotina] erro ao reconciliar: {e}")
 
     def _print_console(self, texto: str):
         """Espelha no console (PowerShell) o que aparece na janela — antes
@@ -2747,6 +2787,38 @@ class JanelaFlutuante:
             quem, corpo = bolha
             if corpo:
                 self._js_call("sofosAddMessage", quem, corpo)
+        self._talvez_anexar_mencao_pendencia(estilo, texto)
+
+    def _talvez_anexar_mencao_pendencia(self, estilo: str, texto: str):
+        """Anexa no máximo uma menção espontânea de pendência de rotina
+        (rotina.py) depois de uma resposta final de verdade — nunca no
+        meio de uma tarefa, nunca em sub-status ("  → ..."), nunca no
+        eco "Você: ...", e nunca nas linhas retransmitidas do celular
+        ("Sofos (mobile): ...", ver _observar_chat_mobile) — essas já
+        passaram pela mesma menção do lado do llm_client.py; incluir
+        aqui de novo duplicaria. Por isso o filtro é startswith("Sofos: ")
+        literal, não o regex _PREFIXO_SOFOS (que também casa "Sofos
+        (mobile): ...")."""
+        if self._em_mencao_pendencia or self._tarefa_em_andamento:
+            return
+        if estilo not in ("sucesso", "aviso", "normal", "erro"):
+            return
+        if not texto.startswith("Sofos: "):
+            return
+        try:
+            mencao = rotina.talvez_mencao_pendencia()
+        except Exception:
+            mencao = None
+        if not mencao:
+            return
+        self._em_mencao_pendencia = True
+        try:
+            self._mostrar(estilo, f"Sofos: {mencao}\n\n")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(mencao)
+        finally:
+            self._em_mencao_pendencia = False
 
     def _atualizar_status(self, texto: str):
         self._print_console(f"[status] {texto}")
@@ -2758,9 +2830,11 @@ class JanelaFlutuante:
             self._js_call("sofosSetState", "processando", texto)
 
     def _desabilitar_botoes(self):
+        self._tarefa_em_andamento = True
         self._js_call("sofosSetBusy", True)
 
     def _habilitar_botoes(self):
+        self._tarefa_em_andamento = False
         self._js_call("sofosSetBusy", False)
 
 

@@ -233,7 +233,19 @@ def resolver_registrar_gasto(texto: str) -> str:
         "date": data_iso,
         "notes": "",
     }
+    _gravar_gasto(gasto, mes)
 
+    return (
+        f"Registrado: {_NOMES_CATEGORIA.get(categoria, categoria)} — "
+        f"R$ {valor:.2f}".replace(".", ",") + f" ({descricao}), via {_NOMES_PAGAMENTO.get(forma, forma)}."
+    )
+
+
+def _gravar_gasto(gasto: dict, mes: str) -> None:
+    """Núcleo de escrita no Firestore, compartilhado por
+    resolver_registrar_gasto (voz, já detectou categoria/forma por regex)
+    e registrar_gasto_estruturado (rotina.py, já sabe exatamente o que
+    quer gravar) — só um lugar decide como o documento é atualizado."""
     ref = _doc_ref()
 
     @firestore.transactional
@@ -250,10 +262,55 @@ def resolver_registrar_gasto(texto: str) -> str:
     transaction = firestore.client().transaction()
     _gravar(transaction)
 
+
+def registrar_gasto_estruturado(
+    valor: float, descricao: str, categoria: str, forma_pagamento: str, data_iso: str
+) -> str:
+    """Grava um gasto já resolvido por outro módulo (rotina.py, depois de
+    confirmação explícita do Pedro) — sem regex, sem inferir categoria/
+    forma de pagamento, reaproveitando o mesmo núcleo de escrita que
+    resolver_registrar_gasto usa. Quem chama isso já decidiu tudo; esta
+    função só grava."""
+    if not financas_configurado():
+        return "A integração com o Nexo ainda não está configurada."
+
+    data_gasto = datetime.strptime(data_iso, "%Y-%m-%d")
+    mes = _mk(data_gasto)
+    gasto = {
+        "id": _uid_gasto(),
+        "createdAt": int(time.time() * 1000),
+        "amount": valor,
+        "description": descricao,
+        "category": categoria,
+        "paymentMethod": forma_pagamento,
+        "date": data_iso,
+        "notes": "",
+    }
+    _gravar_gasto(gasto, mes)
+
     return (
         f"Registrado: {_NOMES_CATEGORIA.get(categoria, categoria)} — "
-        f"R$ {valor:.2f}".replace(".", ",") + f" ({descricao}), via {_NOMES_PAGAMENTO.get(forma, forma)}."
+        f"R$ {valor:.2f}".replace(".", ",") + f" ({descricao}), via {_NOMES_PAGAMENTO.get(forma_pagamento, forma_pagamento)}."
     )
+
+
+def listar_gastos_do_dia(data_iso: str) -> list[dict]:
+    """Só leitura — usado por rotina.py pra reconciliar o que já foi
+    gasto hoje contra o que era esperado. [] quando não configurado ou o
+    Firestore está fora do ar — quem chama trata isso como "não dá pra
+    confirmar nada agora", nunca como "nada aconteceu"."""
+    if not financas_configurado():
+        return []
+    try:
+        snap = _doc_ref().get()
+    except Exception:
+        return []
+    if not snap.exists:
+        return []
+    dados = snap.to_dict()
+    mes = _mk(datetime.strptime(data_iso, "%Y-%m-%d"))
+    md = (dados.get("data") or {}).get(mes) or {}
+    return [e for e in md.get("expenses", []) if e.get("date") == data_iso]
 
 
 def _mes_vazio() -> dict:
