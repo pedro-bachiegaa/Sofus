@@ -44,3 +44,6 @@ firebase-admin          # lê/grava direto no Firestore do app Nexo (financas.py
 
 # ── Agenda (Google Calendar, pessoal + trabalho) ───────────
 google-api-python-client  # lê eventos via Calendar API, mesma conta de serviço do Nexo (agenda.py)
+
+# ── Arduino (sensor de movimento via serial) ────────────────
+pyserial                # lê a porta COM do Arduino (arduino.py)

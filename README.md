@@ -32,7 +32,7 @@ integrações são *opcionais* e usam serviços de terceiros (ver mais abaixo).
 - **Integrações opcionais**: Google Calendar (agenda), Firestore do app
   pessoal Nexo (finanças), e-mail (Gmail), download de vídeo/galeria
   (yt-dlp/gallery-dl), webcam (contador de dominó, leitor de cartas),
-  Arduino via serial.
+  sensor de movimento (Arduino/PIR via serial).
 
 ## Pré-requisitos
 
@@ -172,7 +172,7 @@ do app continua normal.
 | E-mail (enviar arquivo por e-mail) | `SOFOS_EMAIL_USER` + `SOFOS_EMAIL_APP_PASSWORD` — senha de app do Gmail (com 2FA ativado), **não** a senha normal da conta |
 | Download de galeria (Instagram etc.) | `cookies_instagram.txt` exportado do navegador logado, ou `SOFOS_GALLERY_DL_BROWSER` apontando pro navegador logado |
 | Câmera do quarto (webcam, dominó/cartas) | variáveis `SOFOS_WEBCAM_*` no `.env` (índice do dispositivo, resolução, etc.) |
-| Arduino (histórico via serial) | `SOFOS_SERIAL_PORT` no `.env` |
+| Sensor de movimento (Arduino, PIR via serial) | `SOFOS_SERIAL_PORT`/`SOFOS_SERIAL_BAUD_RATE` no `.env` |
 
 ## Banco de dados e histórico
 

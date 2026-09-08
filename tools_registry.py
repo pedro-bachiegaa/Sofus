@@ -40,6 +40,7 @@ from typing import Callable
 
 import context_manager
 import permissions
+from arduino import CONSULTAR_SENSOR_MOVIMENTO_TOOL, consultar_sensor_movimento
 from correio import ENVIAR_ARQUIVO_EMAIL_TOOL, enviar_arquivo_email
 from files import (
     BUSCAR_ARQUIVO_TOOL,
@@ -169,6 +170,7 @@ REGISTRO: dict[str, Tool] = {
     ),
     "abrir_jogo_steam": Tool(ABRIR_JOGO_STEAM_TOOL, abrir_jogo_steam),
     "abrir_jogo_epic": Tool(ABRIR_JOGO_EPIC_TOOL, abrir_jogo_epic),
+    "consultar_sensor_movimento": Tool(CONSULTAR_SENSOR_MOVIMENTO_TOOL, consultar_sensor_movimento),
 }
 
 SCHEMAS = [tool.schema for tool in REGISTRO.values()]

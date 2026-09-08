@@ -1,0 +1,171 @@
+"""Sensor de movimento (PIR) ligado por Arduino via serial. Sketch fixo,
+já gravado no Arduino, que manda linhas de texto livre pela porta serial:
+
+  "Sistema ATIVADO" / "Sistema DESATIVADO"          — alternado pelo botão físico
+  "Sistema Desativado (Desligado manualmente)."     — repetida a cada ~500ms enquanto desligado
+  "Movimento detectado" / "Nenhum movimento"         — leitura do PIR, só quando ligado
+
+O sketch não lê nada da serial (Serial.available() nunca é chamado), só
+escreve — por isso este módulo é só leitura, sem função pra mandar
+comando nenhum de volta pro Arduino.
+
+100% em código, sem passar pelo Ollama (mesmo motivo de historico.py):
+estado de sensor em tempo real não pode virar algo que o modelo "lembra"
+de uma janela de contexto — se o Arduino for desconectado no meio de uma
+conversa, o modelo continuaria narrando o último estado que viu. Uma
+thread de fundo lê a serial continuamente e guarda só o estado mais
+recente em memória (sem histórico persistido — não pedido, e o sketch
+não manda timestamp nenhum que desse pra confiar); toda pergunta consulta
+esse estado ao vivo."""
+
+import re
+import threading
+import time
+from datetime import datetime
+
+from config import SOFOS_SERIAL_BAUD_RATE, SOFOS_SERIAL_PORT
+
+_RECONECTAR_SEGUNDOS = 5
+
+_lock = threading.Lock()
+_estado: dict = {
+    "conectado": False,
+    "sistema_ativo": None,  # None = ainda não recebeu nenhuma linha do Arduino
+    "movimento": None,
+    "ultima_deteccao_movimento": None,  # datetime da última "Movimento detectado"
+}
+
+
+def _atualizar(**campos) -> None:
+    with _lock:
+        _estado.update(campos)
+
+
+def _processar_linha(linha: str) -> None:
+    linha = linha.strip()
+    if linha.startswith("Sistema ATIVADO"):
+        _atualizar(sistema_ativo=True)
+    elif linha.startswith("Sistema DESATIVADO") or linha.startswith("Sistema Desativado"):
+        _atualizar(sistema_ativo=False, movimento=False)
+    elif linha.startswith("Movimento detectado"):
+        with _lock:
+            _estado["sistema_ativo"] = True
+            _estado["movimento"] = True
+            _estado["ultima_deteccao_movimento"] = datetime.now()
+    elif linha.startswith("Nenhum movimento"):
+        _atualizar(sistema_ativo=True, movimento=False)
+    # Qualquer outra linha (ruído de boot, print de debug futuro no sketch
+    # etc.) é ignorada de propósito — só reage ao vocabulário exato do
+    # sketch atual, nunca tenta adivinhar o significado de uma linha nova.
+
+
+def _loop_leitura() -> None:
+    import serial  # pyserial — só importado se SOFOS_SERIAL_PORT estiver configurado
+
+    while True:
+        try:
+            with serial.Serial(SOFOS_SERIAL_PORT, SOFOS_SERIAL_BAUD_RATE, timeout=2) as porta:
+                _atualizar(conectado=True)
+                print(f"[ARDUINO] conectado em {SOFOS_SERIAL_PORT} ({SOFOS_SERIAL_BAUD_RATE} baud)")
+                while True:
+                    bruto = porta.readline()
+                    if not bruto:
+                        continue  # só timeout do readline, porta segue viva
+                    _processar_linha(bruto.decode("utf-8", errors="ignore"))
+        except Exception as exc:
+            _atualizar(conectado=False)
+            print(
+                f"[ARDUINO] porta {SOFOS_SERIAL_PORT} indisponível ({exc}) — "
+                f"tentando de novo em {_RECONECTAR_SEGUNDOS}s"
+            )
+            time.sleep(_RECONECTAR_SEGUNDOS)
+
+
+def iniciar() -> None:
+    """Sobe a thread de leitura da serial, se SOFOS_SERIAL_PORT estiver
+    configurado no .env. Sem porta definida, não tenta abrir nada — o
+    sensor fica indisponível e resolver_pergunta_sensor avisa isso."""
+    if not SOFOS_SERIAL_PORT:
+        return
+    threading.Thread(target=_loop_leitura, daemon=True).start()
+
+
+def estado_atual() -> dict:
+    with _lock:
+        return dict(_estado)
+
+
+def _formatar_ha_quanto_tempo(momento: datetime) -> str:
+    segundos = (datetime.now() - momento).total_seconds()
+    if segundos < 60:
+        return "agora mesmo"
+    minutos = int(segundos // 60)
+    if minutos < 60:
+        return f"há {minutos} minuto{'s' if minutos != 1 else ''}"
+    horas = int(minutos // 60)
+    return f"há {horas} hora{'s' if horas != 1 else ''}"
+
+
+def _resposta_estado_sensor() -> str:
+    if not SOFOS_SERIAL_PORT:
+        return "O sensor de movimento não está configurado (falta SOFOS_SERIAL_PORT no .env)."
+
+    estado = estado_atual()
+    if not estado["conectado"]:
+        return "O Arduino do sensor de movimento não está conectado agora."
+    if estado["sistema_ativo"] is None:
+        return "Conectei no Arduino, mas ainda não recebi nenhuma leitura do sensor."
+    if estado["sistema_ativo"] is False:
+        return "O sensor de movimento está desligado no momento (desligado no botão físico)."
+
+    if estado["movimento"]:
+        return "Sim, tem movimento detectado agora."
+    if estado["ultima_deteccao_movimento"] is None:
+        return "Não, nenhum movimento detectado ainda desde que o sensor foi ligado."
+    ha_quanto = _formatar_ha_quanto_tempo(estado["ultima_deteccao_movimento"])
+    return f"Não, nenhum movimento agora — a última detecção foi {ha_quanto}."
+
+
+# Vocabulário específico de propósito ("movimento"/"PIR"/"sensor... casa")
+# — termos genéricos demais (ex: só "presença", só "alguém") ficam de fora
+# pra não competir com perguntas sem nada a ver com o Arduino.
+_PALAVRA_MOVIMENTO = re.compile(
+    r"\bmovimento\b|\bsensor\s+(de\s+)?(movimento|presen[çc]a|pir)\b|\bpir\b|"
+    r"\bdetectou\s+(algo|algu[ée]m|movimento)\b",
+    re.IGNORECASE,
+)
+
+
+def eh_pergunta_sobre_movimento(texto: str) -> bool:
+    return bool(_PALAVRA_MOVIMENTO.search(texto))
+
+
+def resolver_pergunta_sensor(texto: str) -> str | None:
+    """Se o texto pergunta sobre o sensor de movimento, responde direto do
+    estado em memória. Retorna None se não for sobre isso."""
+    if not eh_pergunta_sobre_movimento(texto):
+        return None
+    return _resposta_estado_sensor()
+
+
+# ── Tool (tool-calling explícito do LLM, ver tools_registry.py) ───────────
+# Mesmo estado do resolver acima — só existe pra cobrir uma frase que fuja
+# do vocabulário fixo do regex mas que o modelo ainda reconheça como
+# pergunta sobre o sensor (ex: "tem alguém rondando o quarto?").
+CONSULTAR_SENSOR_MOVIMENTO_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "consultar_sensor_movimento",
+        "description": (
+            "Consulta o estado atual do sensor de movimento (PIR) conectado "
+            "por Arduino: se está ligado/desligado e se detectou movimento "
+            "recentemente. Não recebe nenhum argumento. Use quando o "
+            "usuário perguntar sobre movimento, presença ou o sensor em si."
+        ),
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+
+def consultar_sensor_movimento() -> str:
+    return _resposta_estado_sensor()

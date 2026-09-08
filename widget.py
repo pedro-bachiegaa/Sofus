@@ -54,6 +54,7 @@ from db import get_all_messages, init_db
 from downloads import eh_pedido_de_download, resolver_download
 from galeria import eh_pedido_de_galeria, resolver_galeria
 from historico import eh_pergunta_sobre_downloads, resolver_pergunta_downloads
+from arduino import eh_pergunta_sobre_movimento, iniciar as iniciar_arduino, resolver_pergunta_sensor
 from financas import (
     eh_pedido_de_registrar_gasto,
     eh_pedido_de_resumo_financeiro,
@@ -830,6 +831,7 @@ class JanelaFlutuante:
         )
         threading.Thread(target=self._observar_chat_mobile, daemon=True).start()
         threading.Thread(target=self._checar_lembretes, daemon=True).start()
+        iniciar_arduino()
 
     def rodar(self):
         # debug=False de propósito: com debug ligado (ou no padrão de
@@ -1356,6 +1358,17 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2ey: Pergunta sobre o sensor de movimento (arduino.py) —
+        # mesmo motivo do caso 2e acima: estado em tempo real de sensor
+        # nunca passa pelo Ollama.
+        if eh_pergunta_sobre_movimento(texto):
+            threading.Thread(
+                target=self._executar_pergunta_sensor,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 2f: Pergunta analítica sobre os dados ("quantas
         # mensagens eu mandei") — banco.py traduz pra SQL e roda direto,
         # sem o Ollama narrar o número (mesmo motivo do caso 2e acima).
@@ -1730,6 +1743,10 @@ class JanelaFlutuante:
 
         if eh_pergunta_sobre_downloads(texto):
             self._executar_pergunta_downloads(texto)
+            return
+
+        if eh_pergunta_sobre_movimento(texto):
+            self._executar_pergunta_sensor(texto)
             return
 
         if eh_pergunta_sobre_dados(texto):
@@ -2550,6 +2567,26 @@ class JanelaFlutuante:
                 voz.falar(resultado)
         except Exception as e:
             self._mostrar("erro", f"Erro ao consultar downloads: {e}\n\n")
+            self._atualizar_status("Erro.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_pergunta_sensor(self, texto: str):
+        """Responde sobre o sensor de movimento (Arduino) direto do estado
+        em memória (arduino.py) — determinístico, sem passar pelo Ollama
+        (mesmo motivo do historico.py: estado de sensor em tempo real não
+        pode virar algo que o modelo "lembra" de contexto)."""
+        self._atualizar_status("Consultando sensor...")
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_pergunta_sensor(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar o sensor: {e}\n\n")
             self._atualizar_status("Erro.")
         finally:
             self._habilitar_botoes()

@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import arduino
 from auth import create_session, init_auth_db, require_auth, verify_pin
 from config import OLLAMA_MODEL, TTS_PROVIDER, VAPID_PUBLIC_KEY
 from correio import enviar_arquivo_email
@@ -68,6 +69,11 @@ init_knowledge_db()
 init_auth_db()
 init_access_log_db()
 init_downloads_db()
+# Só sobe a thread se SOFOS_SERIAL_PORT estiver configurado; se o widget
+# (processo separado, ver widget.py) já estiver rodando na mesma máquina
+# e segurando a porta COM, esta thread fica só tentando reconectar sem
+# travar o servidor — a porta serial é exclusiva de quem abrir primeiro.
+arduino.iniciar()
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 

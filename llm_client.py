@@ -17,6 +17,7 @@ from agenda import (
     resolver_compromisso_em_dia,
     resolver_proximo_compromisso,
 )
+from arduino import resolver_pergunta_sensor
 from banco import resolver_pergunta_dados
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
@@ -562,6 +563,15 @@ def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
         full_reply_parts.append(resposta_downloads)
         yield ("text", resposta_downloads)
         save_message("assistant", resposta_downloads)
+        return
+
+    # Sensor de movimento (Arduino) — mesmo motivo do bloco de downloads
+    # acima: estado de sensor em tempo real nunca passa pelo modelo.
+    resposta_sensor = resolver_pergunta_sensor(user_message)
+    if resposta_sensor is not None:
+        full_reply_parts.append(resposta_sensor)
+        yield ("text", resposta_sensor)
+        save_message("assistant", resposta_sensor)
         return
 
     # Lembretes, finanças (Nexo) e Doomsday (MCU) — mesmos detectores/
