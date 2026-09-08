@@ -11,7 +11,7 @@
     href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/mobile/style.css?v=6" />
+  <link rel="stylesheet" href="/static/mobile/style.css?v=7" />
   <link rel="manifest" href="/static/mobile/manifest.json" />
   <link rel="apple-touch-icon" href="/static/mobile/icons/sofos-sphere-180.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -52,6 +52,12 @@
       <div class="panel-head">
         <span class="dot dot-online"></span>
         <p id="dashboard-status"></p>
+      </div>
+
+      <div id="push-card" class="push-card" hidden>
+        <p>Ative as notificações pra receber alertas (ex: o alarme de movimento) mesmo com o app fechado.</p>
+        <button type="button" id="push-enable-button">Ativar notificações</button>
+        <p id="push-status" class="hint" hidden></p>
       </div>
 
       <div class="tabs">
@@ -108,6 +114,6 @@
   </main>
 
   <script src="/static/shared/holo-core.js"></script>
-  <script src="/static/mobile/main.js?v=5"></script>
+  <script src="/static/mobile/main.js?v=6"></script>
 </body>
 </html>

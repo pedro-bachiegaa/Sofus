@@ -52,6 +52,9 @@ const cameraStatus = document.getElementById("camera-status");
 const cameraStream = document.getElementById("camera-stream");
 const lembretesLista = document.getElementById("lembretes-lista");
 const tarefasLista = document.getElementById("tarefas-lista");
+const pushCard = document.getElementById("push-card");
+const pushEnableButton = document.getElementById("push-enable-button");
+const pushStatus = document.getElementById("push-status");
 
 function authHeaders(extra = {}) {
   const token = localStorage.getItem(TOKEN_KEY);
@@ -154,14 +157,106 @@ async function checkSession() {
   await loadHistory();
   await loadLembretes();
   await loadTarefas();
+  await verificarEstadoNotificacoes();
 }
 
+// --- Notificações push (Web Push de verdade) -----------------------------
+// Diferente do polling de Lembretes/Tarefas acima (que só funciona com o
+// app aberto), isso é o que faz o alarme de movimento (alarme.py) — e
+// qualquer outra coisa que precise avisar com o app fechado/tela bloqueada
+// — chegar de verdade. Fica escondido (.push-card[hidden] no HTML) até
+// verificarEstadoNotificacoes() decidir que precisa aparecer.
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i++) outputArray[i] = rawData.charCodeAt(i);
+  return outputArray;
+}
+
+async function verificarEstadoNotificacoes() {
+  // Sem suporte nenhum (navegador antigo, ou Safari fora do modo "Adicionar
+  // à Tela de Início" no iOS) — não adianta oferecer o card, some.
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    pushCard.hidden = true;
+    return;
+  }
+
+  if (Notification.permission === "denied") {
+    pushCard.hidden = false;
+    pushEnableButton.hidden = true;
+    pushStatus.hidden = false;
+    pushStatus.textContent =
+      "Notificações bloqueadas nesse aparelho — ative em Ajustes > Notificações > Sofos (iOS) ou nas permissões do site (Android).";
+    return;
+  }
+
+  try {
+    const registration = await navigator.serviceWorker.register("/static/mobile/sw.js");
+    const subscription = await registration.pushManager.getSubscription();
+    pushEnableButton.hidden = false;
+    pushStatus.hidden = true;
+    pushCard.hidden = !!subscription; // já inscrito nesse navegador — não precisa mostrar de novo
+  } catch {
+    // Registro do service worker falhou (raro) — mostra o card mesmo
+    // assim, ativarNotificacoes tenta de novo e reporta o erro certo.
+    pushCard.hidden = false;
+  }
+}
+
+async function ativarNotificacoes() {
+  pushEnableButton.disabled = true;
+  pushStatus.hidden = true;
+  try {
+    const permissao = await Notification.requestPermission();
+    if (permissao !== "granted") {
+      pushStatus.hidden = false;
+      pushStatus.textContent = "Permissão negada — sem ela não dá pra mandar nenhum alerta.";
+      return;
+    }
+
+    const registration = await navigator.serviceWorker.register("/static/mobile/sw.js");
+    await navigator.serviceWorker.ready;
+
+    const keyResponse = await fetch("/api/push/vapid-public-key", { headers: authHeaders() });
+    if (!keyResponse.ok) throw new Error("sem chave VAPID");
+    const { key } = await keyResponse.json();
+    if (!key) throw new Error("VAPID não configurado no servidor");
+
+    const subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(key),
+    });
+
+    const subJson = subscription.toJSON();
+    await fetch("/api/push/subscribe", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        endpoint: subJson.endpoint,
+        keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
+      }),
+    });
+
+    pushCard.hidden = true;
+  } catch {
+    pushStatus.hidden = false;
+    pushStatus.textContent = "Não consegui ativar agora — tenta de novo em alguns segundos.";
+  } finally {
+    pushEnableButton.disabled = false;
+  }
+}
+
+pushEnableButton.addEventListener("click", ativarNotificacoes);
+
 // --- Lembretes ------------------------------------------------------------
-// Sem notificação push de verdade pro celular (decisão consciente) — em vez
-// disso, toda vez que o app abre (e a cada LEMBRETES_POLL_MS enquanto ficar
-// aberto), busca TODOS os lembretes ainda não confirmados (futuros e
-// vencidos) e mostra na aba "Lembretes", marcando os vencidos com destaque.
-// Cada um fica na lista até você tocar "Ok".
+// Continua em polling de propósito (não push, ver bloco de notificações
+// acima, que existe pra OUTRAS features como o alarme de movimento) — toda
+// vez que o app abre (e a cada LEMBRETES_POLL_MS enquanto ficar aberto),
+// busca TODOS os lembretes ainda não confirmados (futuros e vencidos) e
+// mostra na aba "Lembretes", marcando os vencidos com destaque. Cada um
+// fica na lista até você tocar "Ok".
 const LEMBRETES_POLL_MS = 30000;
 
 function formatarQuandoLembrete(iso) {

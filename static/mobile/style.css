@@ -311,9 +311,35 @@ button:disabled {
   font-size: 0.85rem;
 }
 
+/* ── Notificações push ────────────────────────────────────────
+   Card oferecendo ativar Web Push de verdade — diferente do polling de
+   Lembretes/Tarefas abaixo (que só funciona com o app aberto), isso é
+   necessário pro alarme de movimento (alarme.py) avisar com o app
+   fechado/tela bloqueada. Escondido por padrão (ver main.js,
+   verificarEstadoNotificacoes) — só aparece se ainda não tiver
+   inscrição ativa nesse navegador. */
+.push-card {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.85rem;
+  padding: 1rem;
+  margin-bottom: 1.1rem;
+}
+
+.push-card p {
+  margin: 0 0 0.7rem;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+
+.push-card #push-status {
+  margin: 0.7rem 0 0;
+}
+
 /* ── Lembretes ────────────────────────────────────────────────
-   Sem push de verdade pro celular (decisão consciente) — isso aqui
-   mostra TODOS os lembretes ainda não confirmados (futuros e vencidos)
+   Continua em polling de propósito (não push, ver .push-card acima,
+   que existe pra OUTRAS features como o alarme de movimento) — isso
+   aqui mostra TODOS os lembretes ainda não confirmados (futuros e vencidos)
    toda vez que o app abre, não só na hora exata que venceu. Vencido
    ganha destaque âmbar + rótulo; futuro fica num tom neutro, só pra
    confirmar que foi salvo. */
