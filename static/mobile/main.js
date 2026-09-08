@@ -176,10 +176,23 @@ function urlBase64ToUint8Array(base64String) {
 }
 
 async function verificarEstadoNotificacoes() {
-  // Sem suporte nenhum (navegador antigo, ou Safari fora do modo "Adicionar
-  // à Tela de Início" no iOS) — não adianta oferecer o card, some.
-  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
-    pushCard.hidden = true;
+  // Sem suporte nenhum (navegador antigo, iOS < 16.4, ou Safari fora do
+  // modo "Adicionar à Tela de Início") — mostra o card com o motivo em vez
+  // de só sumir, porque debugar isso remotamente (sem devtools no
+  // aparelho) é impossível se o card simplesmente não aparecer sem dizer
+  // por quê. navigator.standalone é a flag específica do iOS Safari pra
+  // "aberto pelo ícone da Tela de Início" (display-mode: standalone cobre
+  // Android/desktop).
+  const emStandalone =
+    window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+
+  if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    pushCard.hidden = false;
+    pushEnableButton.hidden = true;
+    pushStatus.hidden = false;
+    pushStatus.textContent = emStandalone
+      ? "Esse aparelho/navegador não suporta notificações push (no iPhone, precisa do iOS 16.4 ou mais recente)."
+      : "Pra notificações funcionarem, abra o Sofos pelo ícone salvo na Tela de Início — não pelo Safari/Chrome direto.";
     return;
   }
 
