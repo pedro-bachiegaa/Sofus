@@ -23,6 +23,11 @@ integrações são *opcionais* e usam serviços de terceiros (ver mais abaixo).
 - **Lembretes** com horário simples, memória de fatos ("lembra que..."),
   base de conhecimento (estuda artigos da Wikipédia e responde consultando
   o que já estudou), lista de tarefas soltas sem prazo.
+- **Alarme de saída** (`alarme.py`) — "Sofos, estou saindo" arma o alarme:
+  qualquer movimento novo detectado pelo sensor PIR (Arduino, ver abaixo)
+  dispara um Web Push pro celular, com um intervalo mínimo entre alertas
+  pra não virar spam. "Cheguei" desarma sozinho (mesmo gatilho do Task
+  Manager por evento); "desativa o alarme" desarma direto a qualquer hora.
 - **Permission Manager** (`permissions.py`) — toda ação arriscada (arquivo,
   sistema, rede, ação externa) passa por uma checagem de risco antes de
   rodar; o modelo de IA nunca decide sozinho se algo é permitido.

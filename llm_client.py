@@ -17,6 +17,7 @@ from agenda import (
     resolver_compromisso_em_dia,
     resolver_proximo_compromisso,
 )
+from alarme import desarmar as desarmar_alarme_saida, resolver_armar_alarme, resolver_desarmar_alarme
 from arduino import resolver_pergunta_sensor
 from banco import resolver_pergunta_dados
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
@@ -77,6 +78,7 @@ from tasks import (
     eh_pedido_de_evento_usuario,
     eh_pedido_de_lembrete_diario,
     eh_pedido_de_listar_tasks,
+    interpretar_evento_usuario,
     resolver_cancelar_task,
     resolver_criar_task,
     resolver_criar_task_evento,
@@ -574,6 +576,21 @@ def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
         save_message("assistant", resposta_sensor)
         return
 
+    # Armar/desarmar o alarme de saída (alarme.py) — determinístico, mesmo
+    # motivo dos blocos acima.
+    resposta_armar_alarme = resolver_armar_alarme(user_message)
+    if resposta_armar_alarme is not None:
+        full_reply_parts.append(resposta_armar_alarme)
+        yield ("text", resposta_armar_alarme)
+        save_message("assistant", resposta_armar_alarme)
+        return
+    resposta_desarmar_alarme = resolver_desarmar_alarme(user_message)
+    if resposta_desarmar_alarme is not None:
+        full_reply_parts.append(resposta_desarmar_alarme)
+        yield ("text", resposta_desarmar_alarme)
+        save_message("assistant", resposta_desarmar_alarme)
+        return
+
     # Lembretes, finanças (Nexo) e Doomsday (MCU) — mesmos detectores/
     # resolvers determinísticos do widget.py (lembretes.py/financas.py/
     # vingadores.py), replicados aqui porque essa função é o caminho
@@ -719,6 +736,12 @@ def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
     # frase quando o gatilho bate (mesmo sem tarefa pendente), então pode
     # interceptar e retornar sem medo de deixar o mobile mudo.
     if eh_pedido_de_evento_usuario(user_message):
+        # "Cheguei" também desarma o alarme de saída (alarme.py) como
+        # efeito colateral silencioso — mesmo motivo do comentário
+        # equivalente em widget.py's _executar_evento_usuario.
+        evento = interpretar_evento_usuario(user_message)
+        if evento is not None and evento[0] == "chegada":
+            desarmar_alarme_saida()
         resposta_evento = resolver_evento_usuario(user_message)
         full_reply_parts.append(resposta_evento)
         yield ("text", resposta_evento)

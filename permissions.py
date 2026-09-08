@@ -100,6 +100,11 @@ registrar("external.email", Nivel.CONFIRMAR, "Mandar e-mail")
 registrar("external.messages", Nivel.CONFIRMAR, "Mandar mensagem (chat, SMS...)")
 registrar("external.purchases", Nivel.BLOQUEADO, "Fazer uma compra")
 
+# Armar/desarmar só muda um booleano em memória (alarme.py) — sem efeito
+# nenhum até um movimento real acontecer, e reversível na hora dizendo a
+# frase oposta. SEGURO, mesmo nível de abrir um programa.
+registrar("security.alarm", Nivel.SEGURO, "Armar ou desarmar o alarme de movimento")
+
 registrar("financas.registrar_gasto_rotina", Nivel.CONFIRMAR,
           "Registrar um gasto de rotina detectado como ausente")
 registrar("rotina.alterar_excecao_permanente", Nivel.CONFIRMAR,

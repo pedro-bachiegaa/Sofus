@@ -22,6 +22,7 @@ import re
 import threading
 import time
 from datetime import datetime
+from typing import Callable
 
 from config import SOFOS_SERIAL_BAUD_RATE, SOFOS_SERIAL_PORT
 
@@ -34,6 +35,17 @@ _estado: dict = {
     "movimento": None,
     "ultima_deteccao_movimento": None,  # datetime da última "Movimento detectado"
 }
+
+# Callbacks chamados só na BORDA nenhum-movimento -> movimento (não em toda
+# linha "Movimento detectado" repetida, que o sketch manda a cada ~500ms
+# enquanto o movimento continua) — usado por alarme.py pra disparar um
+# alerta sem arduino.py precisar saber nada sobre alarme/push. Lista em vez
+# de um único slot pra deixar aberto a mais de um assinante no futuro.
+_callbacks_movimento: list[Callable[[], None]] = []
+
+
+def registrar_callback_movimento(callback: Callable[[], None]) -> None:
+    _callbacks_movimento.append(callback)
 
 
 def _atualizar(**campos) -> None:
@@ -49,9 +61,16 @@ def _processar_linha(linha: str) -> None:
         _atualizar(sistema_ativo=False, movimento=False)
     elif linha.startswith("Movimento detectado"):
         with _lock:
+            eh_borda_de_subida = _estado["movimento"] is not True
             _estado["sistema_ativo"] = True
             _estado["movimento"] = True
             _estado["ultima_deteccao_movimento"] = datetime.now()
+        if eh_borda_de_subida:
+            for callback in _callbacks_movimento:
+                try:
+                    callback()
+                except Exception as exc:
+                    print(f"[ARDUINO] callback de movimento falhou: {exc}")
     elif linha.startswith("Nenhum movimento"):
         _atualizar(sistema_ativo=True, movimento=False)
     # Qualquer outra linha (ruído de boot, print de debug futuro no sketch
