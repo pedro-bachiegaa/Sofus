@@ -66,6 +66,7 @@ def _processar_linha(linha: str) -> None:
             _estado["movimento"] = True
             _estado["ultima_deteccao_movimento"] = datetime.now()
         if eh_borda_de_subida:
+            print("[ARDUINO] movimento (borda nenhum->movimento) detectado")
             for callback in _callbacks_movimento:
                 try:
                     callback()

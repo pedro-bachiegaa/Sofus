@@ -50,11 +50,12 @@ def _ao_detectar_movimento() -> None:
     movimento, nunca a cada linha repetida do sketch."""
     global _ultimo_alerta
     if not armado():
-        return
+        return  # movimento normal, sem alarme armado — não avisa nada (evita spam)
 
     agora = datetime.now()
     with _lock:
         if _ultimo_alerta is not None and (agora - _ultimo_alerta).total_seconds() < _COOLDOWN_ALERTA_SEGUNDOS:
+            print("[ALARME] movimento com alarme armado, mas dentro do cooldown — sem novo push")
             return
         _ultimo_alerta = agora
 
@@ -63,6 +64,7 @@ def _ao_detectar_movimento() -> None:
             "Movimento detectado",
             "O sensor detectou movimento depois que você avisou que estava saindo.",
         )
+        print("[ALARME] alarme armado + movimento detectado — push de alerta enviado")
     except Exception as exc:
         print(f"[ALARME] falha ao mandar o push de movimento: {exc}")
 
