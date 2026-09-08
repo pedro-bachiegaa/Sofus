@@ -8,7 +8,9 @@
 #  pro celular "ver o quarto" remotamente (aba Câmera do app
 #  mobile, GET /api/webcam/stream em app.py).
 #
-#  A câmera só liga enquanto alguém está de fato assistindo. O
+#  A câmera só liga enquanto alguém está de fato assistindo — ou pelos
+#  ~15s de uma gravação automática disparada pelo alarme de movimento
+#  (ver gravar_clipe() no fim do arquivo e alarme.py, que chama). O
 #  generator abaixo é async e checa request.is_disconnected() a
 #  cada frame de propósito: testado na prática que um generator
 #  síncrono aqui NUNCA solta a webcam quando o celular sai da aba —
@@ -401,3 +403,43 @@ async def gerar_frames_mjpeg(captura: cv2.VideoCapture, request: Request):
         captura.release()
         if landmarker is not None:
             landmarker.close()
+
+
+# ── Gravação automática (alarme de movimento, alarme.py) ──────────────────
+# Chamada de dentro de uma thread própria (nunca do event loop nem da
+# thread que lê a serial do Arduino) — abre a câmera do zero (mesma
+# exclusividade de dispositivo dos streams acima: se algo mais já tiver a
+# webcam aberta, isso falha igual abrir_webcam() já falha pra eles), grava
+# `duracao_segundos` puro (sem overlay de mãos/dominó — é só evidência do
+# que aconteceu) e libera de novo.
+def gravar_clipe(duracao_segundos: float, destino: Path) -> bool:
+    """True se salvou pelo menos 1 frame de verdade em `destino`. False (e
+    NENHUM arquivo deixado pra trás) se a câmera não abriu ou não saiu
+    nenhum frame — nunca lança, quem chama decide o que fazer com a
+    falha."""
+    try:
+        captura = abrir_webcam()
+    except WebcamIndisponivelError:
+        return False
+
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(str(destino), fourcc, WEBCAM_FPS, (WEBCAM_LARGURA, WEBCAM_ALTURA))
+
+    frames_gravados = 0
+    frames_alvo = int(duracao_segundos * WEBCAM_FPS)
+    try:
+        for _ in range(frames_alvo):
+            ok, frame = _ler_frame(captura)
+            if not ok:
+                break
+            writer.write(frame)
+            frames_gravados += 1
+    finally:
+        writer.release()
+        captura.release()
+
+    if frames_gravados == 0:
+        destino.unlink(missing_ok=True)
+        return False
+    return True

@@ -17,7 +17,12 @@ from agenda import (
     resolver_compromisso_em_dia,
     resolver_proximo_compromisso,
 )
-from alarme import desarmar as desarmar_alarme_saida, resolver_armar_alarme, resolver_desarmar_alarme
+from alarme import (
+    desarmar as desarmar_alarme_saida,
+    resolver_armar_alarme,
+    resolver_desarmar_alarme,
+    resolver_historico_alarme,
+)
 from arduino import resolver_pergunta_sensor
 from banco import resolver_pergunta_dados
 from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
@@ -589,6 +594,15 @@ def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
         full_reply_parts.append(resposta_desarmar_alarme)
         yield ("text", resposta_desarmar_alarme)
         save_message("assistant", resposta_desarmar_alarme)
+        return
+
+    # Histórico de disparos do alarme (alarme.py) — mesmo motivo dos
+    # blocos acima, sem passar pelo modelo.
+    resposta_historico_alarme = resolver_historico_alarme(user_message)
+    if resposta_historico_alarme is not None:
+        full_reply_parts.append(resposta_historico_alarme)
+        yield ("text", resposta_historico_alarme)
+        save_message("assistant", resposta_historico_alarme)
         return
 
     # Lembretes, finanças (Nexo) e Doomsday (MCU) — mesmos detectores/

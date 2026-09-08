@@ -13,7 +13,7 @@ import sys
 import webbrowser
 from pathlib import Path
 
-from config import SOFOS_DOWNLOADS_ROOT, SOFOS_FILES_ROOT
+from config import SOFOS_DOWNLOADS_ROOT, SOFOS_FILES_ROOT, SOFOS_GRAVACOES_ROOT
 from tarefas import variar
 
 MAX_LIST_ENTRIES = 200
@@ -27,10 +27,10 @@ _RUNNERS = {
     ".ps1": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
 }
 
-# Downloads lives outside SOFOS_FILES_ROOT (see config.py) but is still
-# fair game — reachable through the "Downloads/..." alias, and included as
-# a second root in buscar_arquivo's search.
-_EXTRA_ROOTS = {"downloads": SOFOS_DOWNLOADS_ROOT}
+# Downloads/Gravacoes live outside SOFOS_FILES_ROOT (see config.py) but are
+# still fair game — reachable through the "Downloads/..."/"Gravacoes/..."
+# aliases, and included as extra roots in buscar_arquivo's search.
+_EXTRA_ROOTS = {"downloads": SOFOS_DOWNLOADS_ROOT, "gravacoes": SOFOS_GRAVACOES_ROOT}
 
 
 def _resolve(relative_path: str) -> Path:

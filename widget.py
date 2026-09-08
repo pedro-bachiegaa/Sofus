@@ -59,8 +59,10 @@ from alarme import (
     desarmar as desarmar_alarme_saida,
     eh_pedido_de_armar_alarme,
     eh_pedido_de_desarmar_alarme,
+    eh_pergunta_sobre_historico_alarme,
     resolver_armar_alarme,
     resolver_desarmar_alarme,
+    resolver_historico_alarme,
 )
 from financas import (
     eh_pedido_de_registrar_gasto,
@@ -1396,6 +1398,13 @@ class JanelaFlutuante:
                 daemon=True,
             ).start()
             return
+        if eh_pergunta_sobre_historico_alarme(texto):
+            threading.Thread(
+                target=self._executar_historico_alarme,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
 
         # ── Caso 2f: Pergunta analítica sobre os dados ("quantas
         # mensagens eu mandei") — banco.py traduz pra SQL e roda direto,
@@ -1782,6 +1791,9 @@ class JanelaFlutuante:
             return
         if eh_pedido_de_desarmar_alarme(texto):
             self._executar_desarmar_alarme(texto)
+            return
+        if eh_pergunta_sobre_historico_alarme(texto):
+            self._executar_historico_alarme(texto)
             return
 
         if eh_pergunta_sobre_dados(texto):
@@ -2668,6 +2680,24 @@ class JanelaFlutuante:
                 voz.falar(resultado)
         except Exception as e:
             self._mostrar("erro", f"Erro ao desarmar o alarme: {e}\n\n")
+            self._atualizar_status("Erro.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_historico_alarme(self, texto: str):
+        """"O que o alarme pegou hoje" (alarme.py) — histórico de disparos
+        direto do banco, determinístico, sem passar pelo Ollama."""
+        self._atualizar_status("Consultando histórico do alarme...")
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_historico_alarme(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao consultar o histórico do alarme: {e}\n\n")
             self._atualizar_status("Erro.")
         finally:
             self._habilitar_botoes()

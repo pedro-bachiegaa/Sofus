@@ -20,6 +20,7 @@ from db import (
     init_access_log_db,
     init_db,
     init_downloads_db,
+    init_eventos_alarme_db,
     listar_lembretes_pendentes,
     listar_tasks_ativas,
     log_access,
@@ -69,6 +70,7 @@ init_knowledge_db()
 init_auth_db()
 init_access_log_db()
 init_downloads_db()
+init_eventos_alarme_db()
 # Só sobe a thread se SOFOS_SERIAL_PORT estiver configurado; se o widget
 # (processo separado, ver widget.py) já estiver rodando na mesma máquina
 # e segurando a porta COM, esta thread fica só tentando reconectar sem

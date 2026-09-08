@@ -111,3 +111,11 @@ AGENDA_ANTECEDENCIA_MINUTOS = int(os.getenv("SOFOS_AGENDA_ANTECEDENCIA_MINUTOS",
 
 # Cidade usada pra previsão do tempo (clima.py) — Open-Meteo, sem chave.
 SOFOS_CLIMA_CIDADE = os.getenv("SOFOS_CLIMA_CIDADE", "São Paulo, SP")
+
+# Gravações automáticas de 15s que o alarme de movimento (alarme.py) tira
+# da webcam do quarto (webcam.py) quando o PIR detecta movimento com o
+# alarme armado. Fora de SOFOS_FILES_ROOT de propósito — mesmo motivo de
+# SOFOS_VIDEOS_ROOT/SOFOS_IMAGES_ROOT — mas alcançável pelas ferramentas de
+# arquivo (buscar_arquivo, enviar_arquivo_email) via o alias "Gravacoes/...",
+# mesma ideia do alias "Downloads/..." já existente (ver files.py).
+SOFOS_GRAVACOES_ROOT = Path(os.getenv("SOFOS_GRAVACOES_ROOT", str(Path.home() / "Videos" / "Sofos-Alarme")))

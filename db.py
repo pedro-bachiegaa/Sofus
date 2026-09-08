@@ -170,6 +170,56 @@ def get_downloads_recentes(limite: int = 15) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def init_eventos_alarme_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS eventos_alarme (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            detectado_em TEXT NOT NULL,
+            video_path TEXT
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def registrar_evento_alarme(detectado_em: str) -> int:
+    """Chamado assim que o alarme dispara (ver alarme.py), ANTES da
+    gravação de 15s terminar — video_path começa NULL e só é preenchido
+    depois (atualizar_video_evento_alarme), pra "guardar no histórico" não
+    depender de esperar o vídeo inteiro."""
+    init_eventos_alarme_db()
+    conn = get_connection()
+    cursor = conn.execute(
+        "INSERT INTO eventos_alarme (detectado_em, video_path) VALUES (?, NULL)",
+        (detectado_em,),
+    )
+    conn.commit()
+    evento_id = cursor.lastrowid
+    conn.close()
+    return evento_id
+
+
+def atualizar_video_evento_alarme(evento_id: int, video_path: str) -> None:
+    conn = get_connection()
+    conn.execute("UPDATE eventos_alarme SET video_path = ? WHERE id = ?", (video_path, evento_id))
+    conn.commit()
+    conn.close()
+
+
+def get_eventos_alarme_recentes(limite: int = 15) -> list[dict]:
+    init_eventos_alarme_db()
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT id, detectado_em, video_path FROM eventos_alarme ORDER BY id DESC LIMIT ?",
+        (limite,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
 def init_lembretes_db() -> None:
     conn = get_connection()
     conn.execute(
