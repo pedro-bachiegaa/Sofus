@@ -114,8 +114,8 @@ SOFOS_CLIMA_CIDADE = os.getenv("SOFOS_CLIMA_CIDADE", "São Paulo, SP")
 
 # Gravações automáticas de 15s que o alarme de movimento (alarme.py) tira
 # da webcam do quarto (webcam.py) quando o PIR detecta movimento com o
-# alarme armado. Fora de SOFOS_FILES_ROOT de propósito — mesmo motivo de
-# SOFOS_VIDEOS_ROOT/SOFOS_IMAGES_ROOT — mas alcançável pelas ferramentas de
-# arquivo (buscar_arquivo, enviar_arquivo_email) via o alias "Gravacoes/...",
-# mesma ideia do alias "Downloads/..." já existente (ver files.py).
-SOFOS_GRAVACOES_ROOT = Path(os.getenv("SOFOS_GRAVACOES_ROOT", str(Path.home() / "Videos" / "Sofos-Alarme")))
+# alarme armado. DENTRO de SOFOS_FILES_ROOT de propósito (diferente de
+# SOFOS_VIDEOS_ROOT/SOFOS_IMAGES_ROOT, que ficam fora) — assim aparece
+# direto na aba Arquivos do celular sem precisar de nenhum alias especial
+# em files.py, e buscar_arquivo/enviar_arquivo_email já alcançam sozinhos.
+SOFOS_GRAVACOES_ROOT = Path(os.getenv("SOFOS_GRAVACOES_ROOT", str(SOFOS_FILES_ROOT / "Sofos-Alarme")))

@@ -25,7 +25,7 @@ from pathlib import Path
 
 import arduino
 import webcam
-from config import SOFOS_GRAVACOES_ROOT, SOFOS_SERIAL_PORT
+from config import SOFOS_FILES_ROOT, SOFOS_GRAVACOES_ROOT, SOFOS_SERIAL_PORT
 from db import atualizar_video_evento_alarme, get_eventos_alarme_recentes, registrar_evento_alarme
 from push import enviar_push
 
@@ -63,7 +63,16 @@ def _gravar_apos_deteccao(evento_id: int, momento: datetime) -> None:
     destino = SOFOS_GRAVACOES_ROOT / nome_arquivo
     gravou = webcam.gravar_clipe(DURACAO_GRAVACAO_SEGUNDOS, destino)
     if gravou:
-        atualizar_video_evento_alarme(evento_id, f"Gravacoes/{nome_arquivo}")
+        # Caminho RELATIVO a SOFOS_FILES_ROOT (o que buscar_arquivo/
+        # enviar_arquivo_email/aba Arquivos do celular esperam) — normal
+        # dar certo, já que SOFOS_GRAVACOES_ROOT mora dentro dele por
+        # padrão (ver config.py); só cai no absoluto se alguém configurar
+        # SOFOS_GRAVACOES_ROOT pra fora da área de arquivos algum dia.
+        try:
+            caminho_salvo = str(destino.relative_to(SOFOS_FILES_ROOT))
+        except ValueError:
+            caminho_salvo = str(destino)
+        atualizar_video_evento_alarme(evento_id, caminho_salvo)
         print(f"[ALARME] gravação de {DURACAO_GRAVACAO_SEGUNDOS}s salva: {destino}")
     else:
         print("[ALARME] não consegui gravar o clipe (câmera indisponível ou já em uso por outra coisa)")
