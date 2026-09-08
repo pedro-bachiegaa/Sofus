@@ -81,11 +81,19 @@ def _processar_linha(linha: str) -> None:
 def _loop_leitura() -> None:
     import serial  # pyserial — só importado se SOFOS_SERIAL_PORT estiver configurado
 
+    # Só avisa de novo se o ERRO mudar (ou reconectar) — sem isso, dois
+    # processos na mesma máquina com SOFOS_SERIAL_PORT configurado (ex:
+    # widget.py + o servidor remoto aberto por cima, ver app.py) fazem o
+    # segundo processo, que nunca consegue a porta (exclusiva de quem
+    # abriu primeiro), imprimir a MESMA falha pra sempre a cada
+    # _RECONECTAR_SEGUNDOS — visto ao vivo poluindo o console inteiro.
+    ultimo_erro_avisado: str | None = None
     while True:
         try:
             with serial.Serial(SOFOS_SERIAL_PORT, SOFOS_SERIAL_BAUD_RATE, timeout=2) as porta:
                 _atualizar(conectado=True)
                 print(f"[ARDUINO] conectado em {SOFOS_SERIAL_PORT} ({SOFOS_SERIAL_BAUD_RATE} baud)")
+                ultimo_erro_avisado = None
                 while True:
                     bruto = porta.readline()
                     if not bruto:
@@ -93,10 +101,14 @@ def _loop_leitura() -> None:
                     _processar_linha(bruto.decode("utf-8", errors="ignore"))
         except Exception as exc:
             _atualizar(conectado=False)
-            print(
-                f"[ARDUINO] porta {SOFOS_SERIAL_PORT} indisponível ({exc}) — "
-                f"tentando de novo em {_RECONECTAR_SEGUNDOS}s"
-            )
+            erro_atual = str(exc)
+            if erro_atual != ultimo_erro_avisado:
+                print(
+                    f"[ARDUINO] porta {SOFOS_SERIAL_PORT} indisponível ({exc}) — "
+                    f"tentando reconectar a cada {_RECONECTAR_SEGUNDOS}s em segundo plano "
+                    "(só aviso de novo se o erro mudar ou reconectar)"
+                )
+                ultimo_erro_avisado = erro_atual
             time.sleep(_RECONECTAR_SEGUNDOS)
 
 
