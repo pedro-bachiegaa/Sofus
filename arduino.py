@@ -160,10 +160,18 @@ def _resposta_estado_sensor() -> str:
 
 # Vocabulário específico de propósito ("movimento"/"PIR"/"sensor... casa")
 # — termos genéricos demais (ex: só "presença", só "alguém") ficam de fora
-# pra não competir com perguntas sem nada a ver com o Arduino.
+# pra não competir com perguntas sem nada a ver com o Arduino. As duas
+# últimas linhas cobrem perguntas sobre o SISTEMA (ligado/desligado no
+# botão físico) sem mencionar "movimento" nenhuma vez — visto ao vivo
+# "o sensor tá ligado?"/"o sensor já ligou?" caindo direto no Ollama (que
+# INVENTOU duas respostas contraditórias) por não bater em nenhuma
+# variação anterior daqui.
+_VERBOS_LIGAR_DESLIGAR = r"lig(ad[oa]|ou)|deslig(ad[oa]|ou)|ativ(ad[oa]|ou)|desativ(ad[oa]|ou)|funcionando"
 _PALAVRA_MOVIMENTO = re.compile(
     r"\bmovimento\b|\bsensor\s+(de\s+)?(movimento|presen[çc]a|pir)\b|\bpir\b|"
-    r"\bdetectou\s+(algo|algu[ée]m|movimento)\b",
+    r"\bdetectou\s+(algo|algu[ée]m|movimento)\b|"
+    rf"\bsensor\b.{{0,25}}\b({_VERBOS_LIGAR_DESLIGAR})\b|"
+    rf"\b({_VERBOS_LIGAR_DESLIGAR})\b.{{0,25}}\bsensor\b",
     re.IGNORECASE,
 )
 
