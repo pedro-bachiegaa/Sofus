@@ -60,6 +60,18 @@ class SpotifyNaoConectadoError(Exception):
     pass
 
 
+def _levantar_se_erro(resp: requests.Response) -> None:
+    """Troca resp.raise_for_status() em toda chamada à API — aquele só bota
+    "403 Client Error: Forbidden for url: ..." na exceção, SEM o corpo da
+    resposta, que é onde o Spotify manda o motivo de verdade (ex: "You
+    cannot add tracks to a playlist you don't own", "Insufficient client
+    scope", "Player command failed: Premium required"). Testado ao vivo:
+    sem o corpo, um 403 vira "tenta de novo" — com o corpo, vira um erro
+    que dá pra agir em cima."""
+    if not resp.ok:
+        raise RuntimeError(f"{resp.status_code}: {resp.text}")
+
+
 # ── PKCE ──────────────────────────────────────────────────────────────
 def _gerar_code_verifier() -> str:
     return secrets.token_urlsafe(64)[:128]
@@ -166,7 +178,7 @@ def _finalizar_login(code: str | None, state: str | None, erro: str | None) -> s
             },
             timeout=10,
         )
-        resp.raise_for_status()
+        _levantar_se_erro(resp)
         dados = resp.json()
     except Exception as e:
         return f"<html><body><h2>Falha ao trocar o código por token: {e}</h2></body></html>"
@@ -174,11 +186,12 @@ def _finalizar_login(code: str | None, state: str | None, erro: str | None) -> s
     access_token = dados["access_token"]
     refresh_token = dados["refresh_token"]
     expira_em = (datetime.now(timezone.utc) + timedelta(seconds=dados["expires_in"] - 60)).isoformat()
+    print(f"[SPOTIFY] login concluído — escopo concedido: {dados.get('scope')!r}")
 
     spotify_user_id = ""
     try:
         perfil = requests.get(f"{API_BASE}/me", headers={"Authorization": f"Bearer {access_token}"}, timeout=10)
-        perfil.raise_for_status()
+        _levantar_se_erro(perfil)
         spotify_user_id = perfil.json().get("id", "")
     except Exception:
         pass  # não bloqueia o login por causa disso — o id só é informativo
@@ -222,7 +235,7 @@ def _access_token_valido() -> str:
         },
         timeout=10,
     )
-    resp.raise_for_status()
+    _levantar_se_erro(resp)
     dados = resp.json()
     novo_access = dados["access_token"]
     # O Spotify nem sempre manda um refresh_token novo — quando não manda,
@@ -242,7 +255,7 @@ def _buscar_faixa(query: str) -> dict | None:
     resp = requests.get(
         f"{API_BASE}/search", headers=_headers(), params={"q": query, "type": "track", "limit": 1}, timeout=10
     )
-    resp.raise_for_status()
+    _levantar_se_erro(resp)
     itens = resp.json().get("tracks", {}).get("items", [])
     if not itens:
         return None
@@ -261,7 +274,7 @@ def _listar_playlists() -> list[dict]:
     params: dict | None = {"limit": 50}
     while url:
         resp = requests.get(url, headers=_headers(), params=params, timeout=10)
-        resp.raise_for_status()
+        _levantar_se_erro(resp)
         dados = resp.json()
         playlists.extend({"id": p["id"], "nome": p["name"]} for p in dados.get("items", []))
         url = dados.get("next")
@@ -283,7 +296,7 @@ def _achar_playlist(nome_busca: str) -> dict | None:
 
 def listar_dispositivos() -> list[dict]:
     resp = requests.get(f"{API_BASE}/me/player/devices", headers=_headers(), timeout=10)
-    resp.raise_for_status()
+    _levantar_se_erro(resp)
     return [
         {"id": d["id"], "nome": d["name"], "tipo": d["type"], "ativo": d["is_active"]}
         for d in resp.json().get("devices", [])
@@ -306,7 +319,7 @@ def obter_musica_atual() -> dict | None:
     resp = requests.get(f"{API_BASE}/me/player/currently-playing", headers=_headers(), timeout=10)
     if resp.status_code == 204 or not resp.content:
         return None
-    resp.raise_for_status()
+    _levantar_se_erro(resp)
     item = resp.json().get("item")
     if not item:
         return None
@@ -335,7 +348,7 @@ def adicionar_musica_playlist(nome_musica: str, nome_playlist: str) -> str:
         resp = requests.post(
             f"{API_BASE}/playlists/{playlist['id']}/tracks", headers=_headers(), json={"uris": [faixa["uri"]]}, timeout=10
         )
-        resp.raise_for_status()
+        _levantar_se_erro(resp)
     except Exception as e:
         return f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não consegui adicionar na playlist: {e}"
     return f"Adicionei \"{faixa['nome']} — {faixa['artista']}\" na playlist \"{playlist['nome']}\"."
@@ -365,7 +378,7 @@ def remover_musica_playlist(nome_musica: str, nome_playlist: str) -> str:
             json={"tracks": [{"uri": faixa["uri"]}]},
             timeout=10,
         )
-        resp.raise_for_status()
+        _levantar_se_erro(resp)
     except Exception as e:
         return f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não consegui remover da playlist: {e}"
     return f"Removi \"{faixa['nome']} — {faixa['artista']}\" da playlist \"{playlist['nome']}\"."
@@ -404,7 +417,7 @@ def adicionar_atual_playlist(nome_playlist: str) -> str:
         resp = requests.post(
             f"{API_BASE}/playlists/{playlist['id']}/tracks", headers=_headers(), json={"uris": [atual["uri"]]}, timeout=10
         )
-        resp.raise_for_status()
+        _levantar_se_erro(resp)
     except Exception as e:
         return f"Vi que tá tocando \"{atual['nome']}\", mas não consegui adicionar na playlist: {e}"
     return f"Adicionei \"{atual['nome']} — {atual['artista']}\" (a que tá tocando agora) na playlist \"{playlist['nome']}\"."
@@ -455,7 +468,7 @@ def tocar_musica_dispositivo(nome_musica: str, nome_dispositivo: str) -> str:
         resp = requests.put(
             f"{API_BASE}/me/player", headers=_headers(), json={"device_ids": [dispositivo["id"]], "play": False}, timeout=10
         )
-        resp.raise_for_status()
+        _levantar_se_erro(resp)
 
         resp = requests.put(
             f"{API_BASE}/me/player/play",
@@ -464,7 +477,7 @@ def tocar_musica_dispositivo(nome_musica: str, nome_dispositivo: str) -> str:
             json={"uris": [faixa["uri"]]},
             timeout=10,
         )
-        resp.raise_for_status()
+        _levantar_se_erro(resp)
     except Exception as e:
         return f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não consegui tocar em {dispositivo['nome']}: {e}"
     return f"Tocando \"{faixa['nome']} — {faixa['artista']}\" em {dispositivo['nome']}."
