@@ -49,6 +49,7 @@ from alarme import (
     desarmar_alarme_saida,
 )
 from arduino import CONSULTAR_SENSOR_MOVIMENTO_TOOL, consultar_sensor_movimento
+from matematica import RESOLVER_MATEMATICA_TOOL, resolver_problema_matematica_camera
 from correio import ENVIAR_ARQUIVO_EMAIL_TOOL, enviar_arquivo_email
 from files import (
     BUSCAR_ARQUIVO_TOOL,
@@ -67,6 +68,24 @@ from files import (
     run_script,
 )
 from jogos import ABRIR_JOGO_EPIC_TOOL, ABRIR_JOGO_STEAM_TOOL, abrir_jogo_epic, abrir_jogo_steam
+from spotify import (
+    SPOTIFY_ADICIONAR_ATUAL_PLAYLIST_TOOL,
+    SPOTIFY_ADICIONAR_MUSICA_PLAYLIST_TOOL,
+    SPOTIFY_CONECTAR_TOOL,
+    SPOTIFY_DESCONECTAR_TOOL,
+    SPOTIFY_LISTAR_DISPOSITIVOS_TOOL,
+    SPOTIFY_MUSICA_ATUAL_TOOL,
+    SPOTIFY_REMOVER_MUSICA_PLAYLIST_TOOL,
+    SPOTIFY_TOCAR_MUSICA_DISPOSITIVO_TOOL,
+    spotify_adicionar_atual_playlist,
+    spotify_adicionar_musica_playlist,
+    spotify_conectar,
+    spotify_desconectar,
+    spotify_listar_dispositivos,
+    spotify_musica_atual,
+    spotify_remover_musica_playlist,
+    spotify_tocar_musica_dispositivo,
+)
 from tarefas import OPEN_SALA_FUTURO_TOOL, open_sala_futuro
 
 
@@ -182,6 +201,23 @@ REGISTRO: dict[str, Tool] = {
     "armar_alarme_saida": Tool(ARMAR_ALARME_TOOL, armar_alarme_saida, "security.alarm"),
     "desarmar_alarme_saida": Tool(DESARMAR_ALARME_TOOL, desarmar_alarme_saida, "security.alarm"),
     "consultar_historico_alarme": Tool(HISTORICO_ALARME_TOOL, consultar_historico_alarme),
+    "resolver_problema_matematica_camera": Tool(RESOLVER_MATEMATICA_TOOL, resolver_problema_matematica_camera),
+    "spotify_conectar": Tool(SPOTIFY_CONECTAR_TOOL, spotify_conectar, "media.spotify"),
+    "spotify_desconectar": Tool(SPOTIFY_DESCONECTAR_TOOL, spotify_desconectar, "media.spotify"),
+    "spotify_adicionar_musica_playlist": Tool(
+        SPOTIFY_ADICIONAR_MUSICA_PLAYLIST_TOOL, spotify_adicionar_musica_playlist, "media.spotify"
+    ),
+    "spotify_remover_musica_playlist": Tool(
+        SPOTIFY_REMOVER_MUSICA_PLAYLIST_TOOL, spotify_remover_musica_playlist, "media.spotify"
+    ),
+    "spotify_musica_atual": Tool(SPOTIFY_MUSICA_ATUAL_TOOL, spotify_musica_atual),
+    "spotify_adicionar_atual_playlist": Tool(
+        SPOTIFY_ADICIONAR_ATUAL_PLAYLIST_TOOL, spotify_adicionar_atual_playlist, "media.spotify"
+    ),
+    "spotify_listar_dispositivos": Tool(SPOTIFY_LISTAR_DISPOSITIVOS_TOOL, spotify_listar_dispositivos),
+    "spotify_tocar_musica_dispositivo": Tool(
+        SPOTIFY_TOCAR_MUSICA_DISPOSITIVO_TOOL, spotify_tocar_musica_dispositivo, "media.spotify"
+    ),
 }
 
 SCHEMAS = [tool.schema for tool in REGISTRO.values()]

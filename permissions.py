@@ -105,6 +105,12 @@ registrar("external.purchases", Nivel.BLOQUEADO, "Fazer uma compra")
 # frase oposta. SEGURO, mesmo nível de abrir um programa.
 registrar("security.alarm", Nivel.SEGURO, "Armar ou desarmar o alarme de movimento")
 
+# Adicionar/remover música de playlist ou mandar tocar em um dispositivo é
+# reversível na hora (mesma música de volta, pausa de novo) e não sai do
+# escopo da própria conta Spotify do Pedro — mesmo raciocínio de
+# security.alarm acima. SEGURO, não precisa confirmar a cada pedido.
+registrar("media.spotify", Nivel.SEGURO, "Controlar playback ou playlists do Spotify")
+
 registrar("financas.registrar_gasto_rotina", Nivel.CONFIRMAR,
           "Registrar um gasto de rotina detectado como ausente")
 registrar("rotina.alterar_excecao_permanente", Nivel.CONFIRMAR,

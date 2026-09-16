@@ -112,6 +112,26 @@ AGENDA_ANTECEDENCIA_MINUTOS = int(os.getenv("SOFOS_AGENDA_ANTECEDENCIA_MINUTOS",
 # Cidade usada pra previsão do tempo (clima.py) — Open-Meteo, sem chave.
 SOFOS_CLIMA_CIDADE = os.getenv("SOFOS_CLIMA_CIDADE", "São Paulo, SP")
 
+# Integração com o Spotify (spotify.py) — mesmo app/Client ID do Personal
+# IA do IronTrack (developer.spotify.com/dashboard), reaproveitado aqui via
+# OAuth Authorization Code + PKCE (não precisa de client secret, só o
+# Client ID, que não é sensível).
+#
+# Redirect URI de LOOPBACK (http://127.0.0.1:PORTA/callback), NÃO o domínio
+# HTTPS via Tailscale que o resto do Sofos usa — aquele nunca funcionou de
+# verdade pro Pedro (ver histórico em memória do projeto) e nem precisa
+# aqui: o login do Spotify só roda interativo, no navegador do próprio PC
+# (spotify.iniciar_login), então um servidor local temporário só em
+# 127.0.0.1 (nunca exposto à rede/Tailscale) resolve sem precisar de
+# certificado nenhum — é a mesma abordagem que apps desktop oficiais do
+# Spotify (ex: Spotipy) recomendam. Esse redirect URI precisa estar
+# cadastrado no mesmo app do Spotify, além do que o IronTrack já usa.
+SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID", "80dffc3659984eb29a82193618068bc7")
+SPOTIFY_CALLBACK_PORT = int(os.getenv("SOFOS_SPOTIFY_CALLBACK_PORT", "8765"))
+SPOTIFY_REDIRECT_URI = os.getenv(
+    "SPOTIFY_REDIRECT_URI", f"http://127.0.0.1:{SPOTIFY_CALLBACK_PORT}/callback"
+)
+
 # Gravações automáticas de 15s que o alarme de movimento (alarme.py) tira
 # da webcam do quarto (webcam.py) quando o PIR detecta movimento com o
 # alarme armado. DENTRO de SOFOS_FILES_ROOT de propósito (diferente de

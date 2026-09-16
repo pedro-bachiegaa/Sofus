@@ -1,5 +1,5 @@
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from config import DB_PATH
 
@@ -1022,6 +1022,101 @@ def get_session_context(session_id: str, context_key: str) -> dict | None:
     ).fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+# ── Integração Spotify (spotify.py) ──────────────────────────────────────
+# Única conta (o próprio Pedro) — mesma linha id=1 sempre, mesmo padrão de
+# resumo_diario/personality_state acima. `spotify_oauth_pendente` guarda o
+# code_verifier (PKCE) entre o /spotify/login e o /spotify/callback — sem
+# isso não daria pra completar a troca de token, já que o verifier nunca
+# vai pro Spotify, só o code_challenge derivado dele.
+
+def init_spotify_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS spotify_account (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            spotify_user_id TEXT NOT NULL,
+            access_token TEXT NOT NULL,
+            refresh_token TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS spotify_oauth_pendente (
+            state TEXT PRIMARY KEY,
+            code_verifier TEXT NOT NULL,
+            criado_em TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def salvar_tokens_spotify(spotify_user_id: str, access_token: str, refresh_token: str, expires_at_iso: str) -> None:
+    init_spotify_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO spotify_account (id, spotify_user_id, access_token, refresh_token, expires_at, updated_at) "
+        "VALUES (1, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET spotify_user_id = excluded.spotify_user_id, "
+        "access_token = excluded.access_token, refresh_token = excluded.refresh_token, "
+        "expires_at = excluded.expires_at, updated_at = excluded.updated_at",
+        (spotify_user_id, access_token, refresh_token, expires_at_iso, _now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def obter_tokens_spotify() -> dict | None:
+    init_spotify_db()
+    conn = get_connection()
+    row = conn.execute("SELECT * FROM spotify_account WHERE id = 1").fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def desconectar_spotify() -> None:
+    init_spotify_db()
+    conn = get_connection()
+    conn.execute("DELETE FROM spotify_account WHERE id = 1")
+    conn.commit()
+    conn.close()
+
+
+def salvar_oauth_pendente_spotify(state: str, code_verifier: str) -> None:
+    init_spotify_db()
+    conn = get_connection()
+    # Limpa pendências velhas (>10min, login abandonado no meio) antes de
+    # inserir a nova, pra a tabela não crescer sozinha pra sempre.
+    limite = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    conn.execute("DELETE FROM spotify_oauth_pendente WHERE criado_em < ?", (limite,))
+    conn.execute(
+        "INSERT INTO spotify_oauth_pendente (state, code_verifier, criado_em) VALUES (?, ?, ?)",
+        (state, code_verifier, _now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def consumir_oauth_pendente_spotify(state: str) -> str | None:
+    """Lê e apaga na mesma chamada — um state só pode ser trocado uma vez
+    (proteção contra reuso/replay do callback)."""
+    init_spotify_db()
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT code_verifier FROM spotify_oauth_pendente WHERE state = ?", (state,)
+    ).fetchone()
+    if row:
+        conn.execute("DELETE FROM spotify_oauth_pendente WHERE state = ?", (state,))
+        conn.commit()
+    conn.close()
+    return row["code_verifier"] if row else None
 
 
 def clear_session_context(session_id: str, context_key: str | None = None) -> None:

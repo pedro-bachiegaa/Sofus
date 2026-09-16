@@ -1,0 +1,612 @@
+# ============================================================
+#  SPOTIFY.PY — Integração com o Spotify (tocar/gerenciar playlists)
+# ============================================================
+#
+#  Mesmo app do Spotify Developer Dashboard que o Personal IA do
+#  IronTrack já usa (mesmo Client ID) — reaproveitado aqui via OAuth
+#  Authorization Code + PKCE, que dispensa client secret (só o Client
+#  ID, que não é sensível). Cada projeto guarda seu PRÓPRIO token (esta
+#  conta Spotify, tokens deste app) na sua própria base — sofos.db aqui,
+#  Supabase lá — mas os dois autorizam contra o mesmo app registrado no
+#  Spotify.
+#
+#  O login (spotify_conectar/iniciar_login) só roda INTERATIVO, no
+#  navegador do próprio PC: abre a tela de autorização do Spotify e
+#  sobe um servidor HTTP local TEMPORÁRIO, só em 127.0.0.1 (nunca
+#  exposto à rede/Tailscale — mesmo raciocínio de auth.py sobre
+#  loopback = já é a própria máquina), que atende uma única requisição
+#  (o callback do Spotify) e se desliga sozinho. Evita de propósito o
+#  domínio HTTPS via Tailscale que o resto do Sofos usa (ver
+#  SPOTIFY_REDIRECT_URI em config.py) — aquele nunca funcionou de
+#  verdade pro Pedro.
+#
+#  Mesmo princípio de nunca confiar no LLM pra "fazer a conta sozinho"
+#  (matematica.py, arduino.py, alarme.py...): aqui não tem conta
+#  nenhuma pra fazer, mas o modelo NUNCA inventa um id de faixa/
+#  playlist/dispositivo — toda busca (_buscar_faixa, _achar_playlist,
+#  _achar_dispositivo) roda em código puro contra a API de verdade do
+#  Spotify, e o modelo só fornece o nome em texto livre.
+
+import base64
+import hashlib
+import secrets
+import threading
+import urllib.parse
+import webbrowser
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import requests
+
+import db
+from config import SPOTIFY_CALLBACK_PORT, SPOTIFY_CLIENT_ID, SPOTIFY_REDIRECT_URI
+
+AUTH_URL = "https://accounts.spotify.com/authorize"
+TOKEN_URL = "https://accounts.spotify.com/api/token"
+API_BASE = "https://api.spotify.com/v1"
+
+# playlist-modify-private/public cobrem adicionar/remover faixa;
+# user-read-currently-playing + user-read-playback-state cobrem "o que tá
+# tocando" e a lista de dispositivos; user-modify-playback-state cobre
+# mandar tocar em um dispositivo específico.
+_SCOPES = (
+    "user-read-currently-playing user-read-playback-state user-modify-playback-state "
+    "playlist-read-private playlist-modify-private playlist-modify-public"
+)
+
+
+class SpotifyNaoConectadoError(Exception):
+    pass
+
+
+# ── PKCE ──────────────────────────────────────────────────────────────
+def _gerar_code_verifier() -> str:
+    return secrets.token_urlsafe(64)[:128]
+
+
+def _gerar_code_challenge(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+# ── Login interativo + servidor de callback local ───────────────────────
+_servidor_callback_ativo = False
+_lock_servidor = threading.Lock()
+
+
+class _CallbackHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path != "/callback":
+            self.send_response(404)
+            self.end_headers()
+            return
+        qs = urllib.parse.parse_qs(parsed.query)
+        code = (qs.get("code") or [None])[0]
+        state = (qs.get("state") or [None])[0]
+        erro = (qs.get("error") or [None])[0]
+        corpo = _finalizar_login(code, state, erro)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(corpo.encode("utf-8"))
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002 — assinatura do BaseHTTPRequestHandler
+        pass  # silencia o log padrão (senão poluiria o console do widget)
+
+
+def _iniciar_servidor_callback() -> None:
+    global _servidor_callback_ativo
+    with _lock_servidor:
+        if _servidor_callback_ativo:
+            return
+        _servidor_callback_ativo = True
+
+    def _run() -> None:
+        global _servidor_callback_ativo
+        try:
+            servidor = HTTPServer(("127.0.0.1", SPOTIFY_CALLBACK_PORT), _CallbackHandler)
+            servidor.timeout = 300  # login abandonado depois de 5min: servidor desiste sozinho
+            servidor.handle_request()  # atende só ESSA UMA requisição e sai
+        except Exception as e:
+            print(f"[SPOTIFY] servidor de callback local falhou: {e}")
+        finally:
+            with _lock_servidor:
+                globals()["_servidor_callback_ativo"] = False
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def iniciar_login() -> str:
+    """Abre o navegador padrão do Pedro na tela de autorização do
+    Spotify e sobe o servidor de callback local (ver acima). A
+    confirmação de sucesso real só chega quando ele aprova no
+    navegador — esta função só devolve a frase de "abri o navegador"."""
+    verifier = _gerar_code_verifier()
+    challenge = _gerar_code_challenge(verifier)
+    state = secrets.token_urlsafe(16)
+    db.salvar_oauth_pendente_spotify(state, verifier)
+
+    params = {
+        "client_id": SPOTIFY_CLIENT_ID,
+        "response_type": "code",
+        "redirect_uri": SPOTIFY_REDIRECT_URI,
+        "scope": _SCOPES,
+        "state": state,
+        "code_challenge_method": "S256",
+        "code_challenge": challenge,
+    }
+    url = f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
+
+    _iniciar_servidor_callback()
+    webbrowser.open(url)
+    return "Abri o navegador pra você autorizar o Sofos no Spotify — depois de aprovar lá, pode fechar a aba."
+
+
+def _finalizar_login(code: str | None, state: str | None, erro: str | None) -> str:
+    if erro:
+        return f"<html><body><h2>Autorização recusada pelo Spotify: {erro}</h2></body></html>"
+    if not code or not state:
+        return "<html><body><h2>Callback do Spotify inválido — faltou code ou state.</h2></body></html>"
+
+    verifier = db.consumir_oauth_pendente_spotify(state)
+    if not verifier:
+        return "<html><body><h2>Sessão de login expirada ou já usada — peça pro Sofos conectar de novo.</h2></body></html>"
+
+    try:
+        resp = requests.post(
+            TOKEN_URL,
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": SPOTIFY_REDIRECT_URI,
+                "client_id": SPOTIFY_CLIENT_ID,
+                "code_verifier": verifier,
+            },
+            timeout=10,
+        )
+        resp.raise_for_status()
+        dados = resp.json()
+    except Exception as e:
+        return f"<html><body><h2>Falha ao trocar o código por token: {e}</h2></body></html>"
+
+    access_token = dados["access_token"]
+    refresh_token = dados["refresh_token"]
+    expira_em = (datetime.now(timezone.utc) + timedelta(seconds=dados["expires_in"] - 60)).isoformat()
+
+    spotify_user_id = ""
+    try:
+        perfil = requests.get(f"{API_BASE}/me", headers={"Authorization": f"Bearer {access_token}"}, timeout=10)
+        perfil.raise_for_status()
+        spotify_user_id = perfil.json().get("id", "")
+    except Exception:
+        pass  # não bloqueia o login por causa disso — o id só é informativo
+
+    db.salvar_tokens_spotify(spotify_user_id, access_token, refresh_token, expira_em)
+    return "<html><body><h2>Spotify conectado! Pode fechar essa aba.</h2></body></html>"
+
+
+def spotify_conectar() -> str:
+    return iniciar_login()
+
+
+def desconectar() -> str:
+    db.desconectar_spotify()
+    return "Desconectei o Sofos do Spotify."
+
+
+def spotify_desconectar() -> str:
+    return desconectar()
+
+
+def esta_conectado() -> bool:
+    return db.obter_tokens_spotify() is not None
+
+
+# ── Token (refresh sob demanda) ──────────────────────────────────────────
+def _access_token_valido() -> str:
+    conta = db.obter_tokens_spotify()
+    if not conta:
+        raise SpotifyNaoConectadoError()
+
+    if datetime.now(timezone.utc) < datetime.fromisoformat(conta["expires_at"]):
+        return conta["access_token"]
+
+    resp = requests.post(
+        TOKEN_URL,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": conta["refresh_token"],
+            "client_id": SPOTIFY_CLIENT_ID,
+        },
+        timeout=10,
+    )
+    resp.raise_for_status()
+    dados = resp.json()
+    novo_access = dados["access_token"]
+    # O Spotify nem sempre manda um refresh_token novo — quando não manda,
+    # o antigo continua valendo.
+    novo_refresh = dados.get("refresh_token", conta["refresh_token"])
+    nova_expira = (datetime.now(timezone.utc) + timedelta(seconds=dados["expires_in"] - 60)).isoformat()
+    db.salvar_tokens_spotify(conta["spotify_user_id"], novo_access, novo_refresh, nova_expira)
+    return novo_access
+
+
+def _headers() -> dict:
+    return {"Authorization": f"Bearer {_access_token_valido()}"}
+
+
+# ── Busca (nunca confia em id inventado pelo modelo) ─────────────────────
+def _buscar_faixa(query: str) -> dict | None:
+    resp = requests.get(
+        f"{API_BASE}/search", headers=_headers(), params={"q": query, "type": "track", "limit": 1}, timeout=10
+    )
+    resp.raise_for_status()
+    itens = resp.json().get("tracks", {}).get("items", [])
+    if not itens:
+        return None
+    faixa = itens[0]
+    return {
+        "id": faixa["id"],
+        "uri": faixa["uri"],
+        "nome": faixa["name"],
+        "artista": ", ".join(a["name"] for a in faixa["artists"]),
+    }
+
+
+def _listar_playlists() -> list[dict]:
+    playlists: list[dict] = []
+    url: str | None = f"{API_BASE}/me/playlists"
+    params: dict | None = {"limit": 50}
+    while url:
+        resp = requests.get(url, headers=_headers(), params=params, timeout=10)
+        resp.raise_for_status()
+        dados = resp.json()
+        playlists.extend({"id": p["id"], "nome": p["name"]} for p in dados.get("items", []))
+        url = dados.get("next")
+        params = None  # a URL de "next" já vem com querystring própria
+    return playlists
+
+
+def _achar_playlist(nome_busca: str) -> dict | None:
+    alvo = nome_busca.strip().lower()
+    playlists = _listar_playlists()
+    for p in playlists:  # match exato primeiro
+        if p["nome"].strip().lower() == alvo:
+            return p
+    for p in playlists:  # depois substring
+        if alvo in p["nome"].strip().lower():
+            return p
+    return None
+
+
+def listar_dispositivos() -> list[dict]:
+    resp = requests.get(f"{API_BASE}/me/player/devices", headers=_headers(), timeout=10)
+    resp.raise_for_status()
+    return [
+        {"id": d["id"], "nome": d["name"], "tipo": d["type"], "ativo": d["is_active"]}
+        for d in resp.json().get("devices", [])
+    ]
+
+
+def _achar_dispositivo(nome_busca: str) -> dict | None:
+    alvo = nome_busca.strip().lower()
+    dispositivos = listar_dispositivos()
+    for d in dispositivos:
+        if d["nome"].strip().lower() == alvo:
+            return d
+    for d in dispositivos:
+        if alvo in d["nome"].strip().lower():
+            return d
+    return None
+
+
+def obter_musica_atual() -> dict | None:
+    resp = requests.get(f"{API_BASE}/me/player/currently-playing", headers=_headers(), timeout=10)
+    if resp.status_code == 204 or not resp.content:
+        return None
+    resp.raise_for_status()
+    item = resp.json().get("item")
+    if not item:
+        return None
+    return {"nome": item["name"], "artista": ", ".join(a["name"] for a in item["artists"]), "uri": item["uri"]}
+
+
+# ── Ações (chamadas pelas tools em tools_registry.py) ────────────────────
+def adicionar_musica_playlist(nome_musica: str, nome_playlist: str) -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        faixa = _buscar_faixa(nome_musica)
+    except Exception as e:
+        return f"Não consegui buscar essa música no Spotify: {e}"
+    if faixa is None:
+        return f"Não achei nenhuma música parecida com '{nome_musica}' no Spotify."
+
+    try:
+        playlist = _achar_playlist(nome_playlist)
+    except Exception as e:
+        return f"Não consegui listar suas playlists do Spotify: {e}"
+    if playlist is None:
+        return f"Não achei nenhuma playlist sua parecida com '{nome_playlist}'."
+
+    try:
+        resp = requests.post(
+            f"{API_BASE}/playlists/{playlist['id']}/tracks", headers=_headers(), json={"uris": [faixa["uri"]]}, timeout=10
+        )
+        resp.raise_for_status()
+    except Exception as e:
+        return f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não consegui adicionar na playlist: {e}"
+    return f"Adicionei \"{faixa['nome']} — {faixa['artista']}\" na playlist \"{playlist['nome']}\"."
+
+
+def remover_musica_playlist(nome_musica: str, nome_playlist: str) -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        faixa = _buscar_faixa(nome_musica)
+    except Exception as e:
+        return f"Não consegui buscar essa música no Spotify: {e}"
+    if faixa is None:
+        return f"Não achei nenhuma música parecida com '{nome_musica}' no Spotify."
+
+    try:
+        playlist = _achar_playlist(nome_playlist)
+    except Exception as e:
+        return f"Não consegui listar suas playlists do Spotify: {e}"
+    if playlist is None:
+        return f"Não achei nenhuma playlist sua parecida com '{nome_playlist}'."
+
+    try:
+        resp = requests.delete(
+            f"{API_BASE}/playlists/{playlist['id']}/tracks",
+            headers=_headers(),
+            json={"tracks": [{"uri": faixa["uri"]}]},
+            timeout=10,
+        )
+        resp.raise_for_status()
+    except Exception as e:
+        return f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não consegui remover da playlist: {e}"
+    return f"Removi \"{faixa['nome']} — {faixa['artista']}\" da playlist \"{playlist['nome']}\"."
+
+
+def musica_atual_texto() -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify."
+    try:
+        atual = obter_musica_atual()
+    except Exception as e:
+        return f"Não consegui ver o que tá tocando no Spotify: {e}"
+    if atual is None:
+        return "Não tem nada tocando no Spotify agora."
+    return f"Tocando agora: \"{atual['nome']}\" — {atual['artista']}."
+
+
+def adicionar_atual_playlist(nome_playlist: str) -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        atual = obter_musica_atual()
+    except Exception as e:
+        return f"Não consegui ver o que tá tocando no Spotify: {e}"
+    if atual is None:
+        return "Não tem nenhuma música tocando no Spotify agora pra eu adicionar."
+
+    try:
+        playlist = _achar_playlist(nome_playlist)
+    except Exception as e:
+        return f"Não consegui listar suas playlists do Spotify: {e}"
+    if playlist is None:
+        return f"Não achei nenhuma playlist sua parecida com '{nome_playlist}'."
+
+    try:
+        resp = requests.post(
+            f"{API_BASE}/playlists/{playlist['id']}/tracks", headers=_headers(), json={"uris": [atual["uri"]]}, timeout=10
+        )
+        resp.raise_for_status()
+    except Exception as e:
+        return f"Vi que tá tocando \"{atual['nome']}\", mas não consegui adicionar na playlist: {e}"
+    return f"Adicionei \"{atual['nome']} — {atual['artista']}\" (a que tá tocando agora) na playlist \"{playlist['nome']}\"."
+
+
+def dispositivos_texto() -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify."
+    try:
+        dispositivos = listar_dispositivos()
+    except Exception as e:
+        return f"Não consegui ver os dispositivos do Spotify: {e}"
+    if not dispositivos:
+        return "Não achei nenhum dispositivo do Spotify disponível agora — abre o app do Spotify em algum aparelho primeiro."
+    linhas = [
+        f"- {d['nome']} ({d['tipo']}){' — tocando agora' if d['ativo'] else ''}" for d in dispositivos
+    ]
+    return "Dispositivos do Spotify disponíveis:\n" + "\n".join(linhas)
+
+
+def tocar_musica_dispositivo(nome_musica: str, nome_dispositivo: str) -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        faixa = _buscar_faixa(nome_musica)
+    except Exception as e:
+        return f"Não consegui buscar essa música no Spotify: {e}"
+    if faixa is None:
+        return f"Não achei nenhuma música parecida com '{nome_musica}' no Spotify."
+
+    try:
+        dispositivo = _achar_dispositivo(nome_dispositivo)
+    except Exception as e:
+        return f"Não consegui ver os dispositivos do Spotify: {e}"
+    if dispositivo is None:
+        return (
+            f"Não achei nenhum dispositivo do Spotify parecido com '{nome_dispositivo}' — "
+            "ele precisa estar aberto/ativo em algum aparelho pra aparecer."
+        )
+
+    try:
+        # Testado ao vivo (IronTrack, mesma API): mandar /play?device_id=X
+        # direto pra um dispositivo que não é o ativo no momento costuma
+        # voltar 404 "Not found" — precisa de uma transferência explícita de
+        # playback antes. Alto-falantes tipo Amazon Echo (via integração da
+        # Alexa) continuam rejeitando mesmo com essa transferência — nesse
+        # caso o 404 é limitação da Amazon, não bug daqui.
+        resp = requests.put(
+            f"{API_BASE}/me/player", headers=_headers(), json={"device_ids": [dispositivo["id"]], "play": False}, timeout=10
+        )
+        resp.raise_for_status()
+
+        resp = requests.put(
+            f"{API_BASE}/me/player/play",
+            headers=_headers(),
+            params={"device_id": dispositivo["id"]},
+            json={"uris": [faixa["uri"]]},
+            timeout=10,
+        )
+        resp.raise_for_status()
+    except Exception as e:
+        return f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não consegui tocar em {dispositivo['nome']}: {e}"
+    return f"Tocando \"{faixa['nome']} — {faixa['artista']}\" em {dispositivo['nome']}."
+
+
+# ── Tools (tool-calling do LLM, ver tools_registry.py) ───────────────────
+# Cada uma força o modelo a extrair só os NOMES em texto livre — quem
+# resolve pra id de verdade é sempre o código acima (_buscar_faixa,
+# _achar_playlist, _achar_dispositivo), nunca o modelo.
+
+SPOTIFY_CONECTAR_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_conectar",
+        "description": (
+            "Inicia o login do Sofos no Spotify, abrindo o navegador do Pedro pra ele autorizar. "
+            "Use quando o usuário pedir pra conectar/logar/autorizar o Spotify, ou quando outra "
+            "ferramenta do Spotify disser que ele ainda não está conectado."
+        ),
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+SPOTIFY_DESCONECTAR_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_desconectar",
+        "description": "Desconecta o Sofos do Spotify (apaga os tokens salvos). Use quando o usuário pedir pra desconectar/desvincular o Spotify.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+SPOTIFY_ADICIONAR_MUSICA_PLAYLIST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_adicionar_musica_playlist",
+        "description": (
+            "Busca uma música pelo nome no Spotify e adiciona numa playlist do usuário. Use quando "
+            "o usuário pedir pra adicionar/colocar/botar uma música ESPECÍFICA (que ele nomeou) numa playlist."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nome_musica": {"type": "string", "description": "Nome da música (e artista, se souber) a buscar no Spotify."},
+                "nome_playlist": {"type": "string", "description": "Nome (ou parte do nome) da playlist do usuário."},
+            },
+            "required": ["nome_musica", "nome_playlist"],
+        },
+    },
+}
+
+SPOTIFY_REMOVER_MUSICA_PLAYLIST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_remover_musica_playlist",
+        "description": "Busca uma música pelo nome no Spotify e remove de uma playlist do usuário.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nome_musica": {"type": "string", "description": "Nome da música (e artista, se souber) a buscar no Spotify."},
+                "nome_playlist": {"type": "string", "description": "Nome (ou parte do nome) da playlist do usuário."},
+            },
+            "required": ["nome_musica", "nome_playlist"],
+        },
+    },
+}
+
+SPOTIFY_MUSICA_ATUAL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_musica_atual",
+        "description": "Diz qual música está tocando agora no Spotify do usuário. Não recebe argumento nenhum.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+SPOTIFY_ADICIONAR_ATUAL_PLAYLIST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_adicionar_atual_playlist",
+        "description": (
+            "Pega a música que está tocando AGORA no Spotify (sem o usuário precisar dizer o nome) e "
+            "adiciona numa playlist. Use quando o usuário disser algo como 'bota essa música na playlist X' "
+            "ou 'adiciona a música que eu tô ouvindo em tal playlist', sem nomear a música."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nome_playlist": {"type": "string", "description": "Nome (ou parte do nome) da playlist do usuário."},
+            },
+            "required": ["nome_playlist"],
+        },
+    },
+}
+
+SPOTIFY_LISTAR_DISPOSITIVOS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_listar_dispositivos",
+        "description": "Lista os dispositivos do Spotify disponíveis agora (alto-falantes, celulares, PCs com o app aberto). Não recebe argumento nenhum.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+SPOTIFY_TOCAR_MUSICA_DISPOSITIVO_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_tocar_musica_dispositivo",
+        "description": (
+            "Busca uma música pelo nome no Spotify e manda tocar em um dispositivo específico "
+            "(ex: 'toca Sicko Mode no Echo Pop de Pedro'). O dispositivo precisa estar aberto/ativo."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nome_musica": {"type": "string", "description": "Nome da música (e artista, se souber) a buscar no Spotify."},
+                "nome_dispositivo": {"type": "string", "description": "Nome (ou parte do nome) do dispositivo/alto-falante do Spotify."},
+            },
+            "required": ["nome_musica", "nome_dispositivo"],
+        },
+    },
+}
+
+
+def spotify_adicionar_musica_playlist(nome_musica: str, nome_playlist: str) -> str:
+    return adicionar_musica_playlist(nome_musica, nome_playlist)
+
+
+def spotify_remover_musica_playlist(nome_musica: str, nome_playlist: str) -> str:
+    return remover_musica_playlist(nome_musica, nome_playlist)
+
+
+def spotify_musica_atual() -> str:
+    return musica_atual_texto()
+
+
+def spotify_adicionar_atual_playlist(nome_playlist: str) -> str:
+    return adicionar_atual_playlist(nome_playlist)
+
+
+def spotify_listar_dispositivos() -> str:
+    return dispositivos_texto()
+
+
+def spotify_tocar_musica_dispositivo(nome_musica: str, nome_dispositivo: str) -> str:
+    return tocar_musica_dispositivo(nome_musica, nome_dispositivo)
