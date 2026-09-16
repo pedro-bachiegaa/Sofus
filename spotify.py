@@ -29,6 +29,7 @@
 
 import base64
 import hashlib
+import re
 import secrets
 import threading
 import urllib.parse
@@ -467,6 +468,103 @@ def tocar_musica_dispositivo(nome_musica: str, nome_dispositivo: str) -> str:
     except Exception as e:
         return f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não consegui tocar em {dispositivo['nome']}: {e}"
     return f"Tocando \"{faixa['nome']} — {faixa['artista']}\" em {dispositivo['nome']}."
+
+
+# ── Regex fast-path (chat/voz, ver widget.py) ────────────────────────────
+# Mesmo motivo de matematica.py's eh_pedido_de_resolver_matematica: testado
+# ao vivo que o modelo local (qwen2.5:7b) às vezes só CONVERSA sobre
+# Spotify em vez de chamar a ferramenta (ex: "vou conectar pra você, qual
+# música quer ouvir?" sem executar nada) — cobrir as frases mais comuns
+# aqui garante execução determinística antes de depender do tool-calling.
+# Frases fora desse vocabulário ainda caem no tool-calling do Ollama como
+# segunda tentativa (ver widget.py).
+_PEDIDO_CONECTAR = re.compile(r"\b(conecta|loga|autoriza)r?\s+(o\s+)?spotify\b", re.IGNORECASE)
+_PEDIDO_DESCONECTAR = re.compile(r"\b(desconecta|desvincula|desloga)r?\s+(o\s+)?spotify\b", re.IGNORECASE)
+
+_PEDIDO_MUSICA_ATUAL = re.compile(
+    r"\b(o\s+que\s+(t[áa]|est[áa])\s+tocando|qual\s+(a\s+)?m[úu]sica\s+(t[áa]|est[áa])\s+tocando|"
+    r"que\s+m[úu]sica\s+[ée]\s+essa)\b",
+    re.IGNORECASE,
+)
+
+_PEDIDO_LISTAR_DISPOSITIVOS = re.compile(
+    r"\bdispositivos?\b.*\bspotify\b|\bspotify\b.*\bdispositivos?\b", re.IGNORECASE
+)
+
+# Checado ANTES de _PEDIDO_ADICIONAR_MUSICA de propósito: "bota essa
+# música/a que eu tô ouvindo na playlist X" não tem nome de faixa nenhum
+# pra buscar — sem essa ordem, o padrão genérico abaixo tentaria (e
+# falharia) buscar "essa música" ou "a música que eu tô ouvindo" no
+# Spotify literalmente.
+_PEDIDO_ADICIONAR_ATUAL = re.compile(
+    r"\b(adiciona|coloca|bota|p[õo]e)\s+"
+    r"(essa\s+m[úu]sica|a\s+m[úu]sica\s+(que\s+)?(eu\s+)?(t[óo]|estou|to)\s+ouvindo|a\s+(m[úu]sica\s+)?atual)\b"
+    r".*?\b(na|pra|para|em|a)\s+(minha\s+)?playlist\s+(?P<playlist>.+?)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+_PEDIDO_REMOVER_MUSICA = re.compile(
+    r"\b(remove|tira|exclui|apaga)\s+(a\s+m[úu]sica\s+)?(?P<musica>.+?)\s+"
+    r"da\s+(minha\s+)?playlist\s+(?P<playlist>.+?)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+_PEDIDO_ADICIONAR_MUSICA = re.compile(
+    r"\b(adiciona|coloca|bota|p[õo]e)\s+(a\s+m[úu]sica\s+)?(?P<musica>.+?)\s+"
+    r"(na|pra|para|em|a)\s+(minha\s+)?playlist\s+(?P<playlist>.+?)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+_PEDIDO_TOCAR_DISPOSITIVO = re.compile(
+    r"\btoca\s+(a\s+m[úu]sica\s+)?(?P<musica>.+?)\s+(no|na|em)\s+(?P<dispositivo>.+?)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def eh_pedido_spotify(texto: str) -> bool:
+    return bool(
+        _PEDIDO_CONECTAR.search(texto)
+        or _PEDIDO_DESCONECTAR.search(texto)
+        or _PEDIDO_ADICIONAR_ATUAL.search(texto)
+        or _PEDIDO_REMOVER_MUSICA.search(texto)
+        or _PEDIDO_ADICIONAR_MUSICA.search(texto)
+        or _PEDIDO_TOCAR_DISPOSITIVO.search(texto)
+        or _PEDIDO_LISTAR_DISPOSITIVOS.search(texto)
+        or _PEDIDO_MUSICA_ATUAL.search(texto)
+    )
+
+
+def resolver_pedido_spotify(texto: str) -> str | None:
+    """None se o texto não bater com nenhum pedido de Spotify conhecido —
+    quem chama (widget.py) segue pro próximo caso do dispatch."""
+    if _PEDIDO_CONECTAR.search(texto):
+        return iniciar_login()
+    if _PEDIDO_DESCONECTAR.search(texto):
+        return desconectar()
+
+    m = _PEDIDO_ADICIONAR_ATUAL.search(texto)
+    if m:
+        return adicionar_atual_playlist(m.group("playlist").strip())
+
+    m = _PEDIDO_REMOVER_MUSICA.search(texto)
+    if m:
+        return remover_musica_playlist(m.group("musica").strip(), m.group("playlist").strip())
+
+    m = _PEDIDO_ADICIONAR_MUSICA.search(texto)
+    if m:
+        return adicionar_musica_playlist(m.group("musica").strip(), m.group("playlist").strip())
+
+    m = _PEDIDO_TOCAR_DISPOSITIVO.search(texto)
+    if m:
+        return tocar_musica_dispositivo(m.group("musica").strip(), m.group("dispositivo").strip())
+
+    if _PEDIDO_LISTAR_DISPOSITIVOS.search(texto):
+        return dispositivos_texto()
+
+    if _PEDIDO_MUSICA_ATUAL.search(texto):
+        return musica_atual_texto()
+
+    return None
 
 
 # ── Tools (tool-calling do LLM, ver tools_registry.py) ───────────────────

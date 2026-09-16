@@ -64,6 +64,7 @@ from alarme import (
     resolver_desarmar_alarme,
     resolver_historico_alarme,
 )
+from spotify import eh_pedido_spotify, resolver_pedido_spotify
 from financas import (
     eh_pedido_de_registrar_gasto,
     eh_pedido_de_resumo_financeiro,
@@ -1406,6 +1407,19 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2ez3: Spotify (spotify.py) — conectar/desconectar,
+        # adicionar/remover música de playlist, música atual, dispositivos,
+        # tocar em um dispositivo. Regex cobre as frases mais comuns antes
+        # do tool-calling: testado ao vivo que o modelo local às vezes só
+        # CONVERSA sobre Spotify em vez de chamar a ferramenta.
+        if eh_pedido_spotify(texto):
+            threading.Thread(
+                target=self._executar_spotify,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 2f: Pergunta analítica sobre os dados ("quantas
         # mensagens eu mandei") — banco.py traduz pra SQL e roda direto,
         # sem o Ollama narrar o número (mesmo motivo do caso 2e acima).
@@ -1794,6 +1808,10 @@ class JanelaFlutuante:
             return
         if eh_pergunta_sobre_historico_alarme(texto):
             self._executar_historico_alarme(texto)
+            return
+
+        if eh_pedido_spotify(texto):
+            self._executar_spotify(texto)
             return
 
         if eh_pergunta_sobre_dados(texto):
@@ -2698,6 +2716,26 @@ class JanelaFlutuante:
                 voz.falar(resultado)
         except Exception as e:
             self._mostrar("erro", f"Erro ao consultar o histórico do alarme: {e}\n\n")
+            self._atualizar_status("Erro.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_spotify(self, texto: str):
+        """Comandos de Spotify (spotify.py) — conectar/desconectar,
+        adicionar/remover música de playlist, música atual, dispositivos,
+        tocar em um dispositivo. resolver_pedido_spotify já decide sozinha
+        qual ação bate com o texto (regex fast-path, ver spotify.py)."""
+        self._atualizar_status("Falando com o Spotify...")
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_pedido_spotify(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao falar com o Spotify: {e}\n\n")
             self._atualizar_status("Erro.")
         finally:
             self._habilitar_botoes()
