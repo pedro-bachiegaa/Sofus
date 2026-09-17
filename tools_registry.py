@@ -77,6 +77,7 @@ from spotify import (
     SPOTIFY_MUSICA_ATUAL_TOOL,
     SPOTIFY_REMOVER_MUSICA_PLAYLIST_TOOL,
     SPOTIFY_TOCAR_MUSICA_DISPOSITIVO_TOOL,
+    SPOTIFY_TOCAR_MUSICA_TOOL,
     spotify_adicionar_atual_playlist,
     spotify_adicionar_musica_playlist,
     spotify_conectar,
@@ -84,6 +85,7 @@ from spotify import (
     spotify_listar_dispositivos,
     spotify_musica_atual,
     spotify_remover_musica_playlist,
+    spotify_tocar_musica,
     spotify_tocar_musica_dispositivo,
 )
 from tarefas import OPEN_SALA_FUTURO_TOOL, open_sala_futuro
@@ -218,6 +220,7 @@ REGISTRO: dict[str, Tool] = {
     "spotify_tocar_musica_dispositivo": Tool(
         SPOTIFY_TOCAR_MUSICA_DISPOSITIVO_TOOL, spotify_tocar_musica_dispositivo, "media.spotify"
     ),
+    "spotify_tocar_musica": Tool(SPOTIFY_TOCAR_MUSICA_TOOL, spotify_tocar_musica, "media.spotify"),
 }
 
 SCHEMAS = [tool.schema for tool in REGISTRO.values()]

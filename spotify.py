@@ -483,6 +483,34 @@ def tocar_musica_dispositivo(nome_musica: str, nome_dispositivo: str) -> str:
     return f"Tocando \"{faixa['nome']} — {faixa['artista']}\" em {dispositivo['nome']}."
 
 
+def tocar_musica(nome_musica: str) -> str:
+    """"Toca X" sem dizer em qual dispositivo — usa o dispositivo ATIVO no
+    momento (Spotify assume isso sozinho quando device_id não é passado).
+    Diferente de tocar_musica_dispositivo: sem dispositivo pra resolver,
+    não precisa da transferência explícita de playback antes."""
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        faixa = _buscar_faixa(nome_musica)
+    except Exception as e:
+        return f"Não consegui buscar essa música no Spotify: {e}"
+    if faixa is None:
+        return f"Não achei nenhuma música parecida com '{nome_musica}' no Spotify."
+
+    try:
+        resp = requests.put(f"{API_BASE}/me/player/play", headers=_headers(), json={"uris": [faixa["uri"]]}, timeout=10)
+        _levantar_se_erro(resp)
+    except Exception as e:
+        detalhe = str(e)
+        if "NO_ACTIVE_DEVICE" in detalhe or "404" in detalhe:
+            return (
+                f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não tem nenhum dispositivo do Spotify "
+                "ativo agora — abre o app em algum aparelho primeiro (ou diz em qual dispositivo tocar)."
+            )
+        return f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não consegui tocar: {e}"
+    return f"Tocando \"{faixa['nome']} — {faixa['artista']}\"."
+
+
 # ── Regex fast-path (chat/voz, ver widget.py) ────────────────────────────
 # Mesmo motivo de matematica.py's eh_pedido_de_resolver_matematica: testado
 # ao vivo que o modelo local (qwen2.5:7b) às vezes só CONVERSA sobre
@@ -529,8 +557,15 @@ _PEDIDO_ADICIONAR_MUSICA = re.compile(
 )
 
 _PEDIDO_TOCAR_DISPOSITIVO = re.compile(
-    r"\btoca\s+(a\s+m[úu]sica\s+)?(?P<musica>.+?)\s+(no|na|em)\s+(?P<dispositivo>.+?)\s*[.!?]*\s*$",
+    r"\btoca[r]?\s+(a\s+m[úu]sica\s+)?(?P<musica>.+?)\s+(no|na|em)\s+(?P<dispositivo>.+?)\s*[.!?]*\s*$",
     re.IGNORECASE,
+)
+
+# Checado DEPOIS de _PEDIDO_TOCAR_DISPOSITIVO de propósito: só cai aqui
+# quando não tem "no/na/em <dispositivo>" nenhum — toca no dispositivo
+# ATIVO no momento (mesmo padrão de omitir device_id na API do Spotify).
+_PEDIDO_TOCAR_MUSICA = re.compile(
+    r"\btoca[r]?\s+(a\s+m[úu]sica\s+)?(?P<musica>.+?)\s*[.!?]*\s*$", re.IGNORECASE
 )
 
 
@@ -542,6 +577,7 @@ def eh_pedido_spotify(texto: str) -> bool:
         or _PEDIDO_REMOVER_MUSICA.search(texto)
         or _PEDIDO_ADICIONAR_MUSICA.search(texto)
         or _PEDIDO_TOCAR_DISPOSITIVO.search(texto)
+        or _PEDIDO_TOCAR_MUSICA.search(texto)
         or _PEDIDO_LISTAR_DISPOSITIVOS.search(texto)
         or _PEDIDO_MUSICA_ATUAL.search(texto)
     )
@@ -570,6 +606,10 @@ def resolver_pedido_spotify(texto: str) -> str | None:
     m = _PEDIDO_TOCAR_DISPOSITIVO.search(texto)
     if m:
         return tocar_musica_dispositivo(m.group("musica").strip(), m.group("dispositivo").strip())
+
+    m = _PEDIDO_TOCAR_MUSICA.search(texto)
+    if m:
+        return tocar_musica(m.group("musica").strip())
 
     if _PEDIDO_LISTAR_DISPOSITIVOS.search(texto):
         return dispositivos_texto()
@@ -698,6 +738,25 @@ SPOTIFY_TOCAR_MUSICA_DISPOSITIVO_TOOL = {
     },
 }
 
+SPOTIFY_TOCAR_MUSICA_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_tocar_musica",
+        "description": (
+            "Busca uma música pelo nome no Spotify e manda tocar no dispositivo ATIVO no momento "
+            "(sem o usuário dizer qual dispositivo). Use pra 'toca X', sem menção a nenhum aparelho específico — "
+            "se o usuário citar um dispositivo, use spotify_tocar_musica_dispositivo em vez desta."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nome_musica": {"type": "string", "description": "Nome da música (e artista, se souber) a buscar no Spotify."},
+            },
+            "required": ["nome_musica"],
+        },
+    },
+}
+
 
 def spotify_adicionar_musica_playlist(nome_musica: str, nome_playlist: str) -> str:
     return adicionar_musica_playlist(nome_musica, nome_playlist)
@@ -721,3 +780,7 @@ def spotify_listar_dispositivos() -> str:
 
 def spotify_tocar_musica_dispositivo(nome_musica: str, nome_dispositivo: str) -> str:
     return tocar_musica_dispositivo(nome_musica, nome_dispositivo)
+
+
+def spotify_tocar_musica(nome_musica: str) -> str:
+    return tocar_musica(nome_musica)
