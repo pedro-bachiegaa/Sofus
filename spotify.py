@@ -583,9 +583,23 @@ def eh_pedido_spotify(texto: str) -> bool:
     )
 
 
+_ASPAS = '"“”\'‘’'
+
+
+def _limpar(valor: str) -> str:
+    """Tira espaço e aspas (retas ou curvas) das bordas — testado ao vivo
+    que colar o comando com aspas ao redor (copiando um exemplo, ex: "Sofos,
+    adiciona X na playlist Y") gruda a aspa de fechamento no último grupo
+    capturado (ex: playlist='Rap"'), fazendo a busca falhar por um caractere
+    a mais que o usuário nem quis dizer."""
+    return valor.strip().strip(_ASPAS).strip()
+
+
 def resolver_pedido_spotify(texto: str) -> str | None:
     """None se o texto não bater com nenhum pedido de Spotify conhecido —
     quem chama (widget.py) segue pro próximo caso do dispatch."""
+    texto = _limpar(texto)
+
     if _PEDIDO_CONECTAR.search(texto):
         return iniciar_login()
     if _PEDIDO_DESCONECTAR.search(texto):
@@ -593,23 +607,23 @@ def resolver_pedido_spotify(texto: str) -> str | None:
 
     m = _PEDIDO_ADICIONAR_ATUAL.search(texto)
     if m:
-        return adicionar_atual_playlist(m.group("playlist").strip())
+        return adicionar_atual_playlist(_limpar(m.group("playlist")))
 
     m = _PEDIDO_REMOVER_MUSICA.search(texto)
     if m:
-        return remover_musica_playlist(m.group("musica").strip(), m.group("playlist").strip())
+        return remover_musica_playlist(_limpar(m.group("musica")), _limpar(m.group("playlist")))
 
     m = _PEDIDO_ADICIONAR_MUSICA.search(texto)
     if m:
-        return adicionar_musica_playlist(m.group("musica").strip(), m.group("playlist").strip())
+        return adicionar_musica_playlist(_limpar(m.group("musica")), _limpar(m.group("playlist")))
 
     m = _PEDIDO_TOCAR_DISPOSITIVO.search(texto)
     if m:
-        return tocar_musica_dispositivo(m.group("musica").strip(), m.group("dispositivo").strip())
+        return tocar_musica_dispositivo(_limpar(m.group("musica")), _limpar(m.group("dispositivo")))
 
     m = _PEDIDO_TOCAR_MUSICA.search(texto)
     if m:
-        return tocar_musica(m.group("musica").strip())
+        return tocar_musica(_limpar(m.group("musica")))
 
     if _PEDIDO_LISTAR_DISPOSITIVOS.search(texto):
         return dispositivos_texto()
