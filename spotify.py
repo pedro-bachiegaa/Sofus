@@ -3,12 +3,20 @@
 # ============================================================
 #
 #  Mesmo app do Spotify Developer Dashboard que o Personal IA do
-#  IronTrack já usa (mesmo Client ID) — reaproveitado aqui via OAuth
-#  Authorization Code + PKCE, que dispensa client secret (só o Client
-#  ID, que não é sensível). Cada projeto guarda seu PRÓPRIO token (esta
-#  conta Spotify, tokens deste app) na sua própria base — sofos.db aqui,
-#  Supabase lá — mas os dois autorizam contra o mesmo app registrado no
-#  Spotify.
+#  IronTrack já usa (mesmo Client ID). Cada projeto guarda seu PRÓPRIO
+#  token (esta conta Spotify, tokens deste app) na sua própria base —
+#  sofos.db aqui, Supabase lá — mas os dois autorizam contra o mesmo app
+#  registrado no Spotify.
+#
+#  OAuth: Authorization Code padrão (com SPOTIFY_CLIENT_SECRET, .env) se o
+#  secret estiver configurado — mesmo fluxo do IronTrack. Sem secret, cai
+#  pra Authorization Code + PKCE (dispensa client secret). Testado ao
+#  vivo: com PKCE, toda ação de LER e de TOCAR funcionava, mas escrever em
+#  playlist (adicionar/remover música) sempre voltava 403 Forbidden — com
+#  escopo, dono da playlist e token todos corretos, mesmo trocando o
+#  refresh pelo fluxo com secret em cima de um token que nasceu via PKCE.
+#  Ainda não confirmado se um login novo, inteiro pelo fluxo com secret
+#  (desde o /authorize, sem nenhum code_challenge), resolve de verdade.
 #
 #  O login (spotify_conectar/iniciar_login) só roda INTERATIVO, no
 #  navegador do próprio PC: abre a tela de autorização do Spotify e
@@ -40,7 +48,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
 
 import db
-from config import SPOTIFY_CALLBACK_PORT, SPOTIFY_CLIENT_ID, SPOTIFY_REDIRECT_URI
+from config import SPOTIFY_CALLBACK_PORT, SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI
 
 AUTH_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
@@ -134,11 +142,16 @@ def iniciar_login() -> str:
     """Abre o navegador padrão do Pedro na tela de autorização do
     Spotify e sobe o servidor de callback local (ver acima). A
     confirmação de sucesso real só chega quando ele aprova no
-    navegador — esta função só devolve a frase de "abri o navegador"."""
-    verifier = _gerar_code_verifier()
-    challenge = _gerar_code_challenge(verifier)
+    navegador — esta função só devolve a frase de "abri o navegador".
+
+    Com SPOTIFY_CLIENT_SECRET configurado (.env), usa Authorization Code
+    PADRÃO (mesmo fluxo do IronTrack) em vez de PKCE — testado ao vivo que
+    só PKCE tomava 403 Forbidden ao escrever em playlist, mesmo com escopo/
+    dono/token corretos. Sem secret configurado, cai pra PKCE de novo."""
+    usa_secret = bool(SPOTIFY_CLIENT_SECRET)
     state = secrets.token_urlsafe(16)
-    db.salvar_oauth_pendente_spotify(state, verifier)
+    verifier = "" if usa_secret else _gerar_code_verifier()
+    db.salvar_oauth_pendente_spotify(state, verifier or "-")
 
     params = {
         "client_id": SPOTIFY_CLIENT_ID,
@@ -146,9 +159,10 @@ def iniciar_login() -> str:
         "redirect_uri": SPOTIFY_REDIRECT_URI,
         "scope": _SCOPES,
         "state": state,
-        "code_challenge_method": "S256",
-        "code_challenge": challenge,
     }
+    if not usa_secret:
+        params["code_challenge_method"] = "S256"
+        params["code_challenge"] = _gerar_code_challenge(verifier)
     url = f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
 
     _iniciar_servidor_callback()
@@ -163,21 +177,22 @@ def _finalizar_login(code: str | None, state: str | None, erro: str | None) -> s
         return "<html><body><h2>Callback do Spotify inválido — faltou code ou state.</h2></body></html>"
 
     verifier = db.consumir_oauth_pendente_spotify(state)
-    if not verifier:
+    if verifier is None:
         return "<html><body><h2>Sessão de login expirada ou já usada — peça pro Sofos conectar de novo.</h2></body></html>"
 
+    dados_post = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": SPOTIFY_REDIRECT_URI,
+        "client_id": SPOTIFY_CLIENT_ID,
+    }
+    if SPOTIFY_CLIENT_SECRET:
+        dados_post["client_secret"] = SPOTIFY_CLIENT_SECRET
+    else:
+        dados_post["code_verifier"] = verifier
+
     try:
-        resp = requests.post(
-            TOKEN_URL,
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": SPOTIFY_REDIRECT_URI,
-                "client_id": SPOTIFY_CLIENT_ID,
-                "code_verifier": verifier,
-            },
-            timeout=10,
-        )
+        resp = requests.post(TOKEN_URL, data=dados_post, timeout=10)
         _levantar_se_erro(resp)
         dados = resp.json()
     except Exception as e:
@@ -226,15 +241,14 @@ def _access_token_valido() -> str:
     if datetime.now(timezone.utc) < datetime.fromisoformat(conta["expires_at"]):
         return conta["access_token"]
 
-    resp = requests.post(
-        TOKEN_URL,
-        data={
-            "grant_type": "refresh_token",
-            "refresh_token": conta["refresh_token"],
-            "client_id": SPOTIFY_CLIENT_ID,
-        },
-        timeout=10,
-    )
+    dados_post = {
+        "grant_type": "refresh_token",
+        "refresh_token": conta["refresh_token"],
+        "client_id": SPOTIFY_CLIENT_ID,
+    }
+    if SPOTIFY_CLIENT_SECRET:
+        dados_post["client_secret"] = SPOTIFY_CLIENT_SECRET
+    resp = requests.post(TOKEN_URL, data=dados_post, timeout=10)
     _levantar_se_erro(resp)
     dados = resp.json()
     novo_access = dados["access_token"]

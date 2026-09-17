@@ -131,6 +131,14 @@ SPOTIFY_CALLBACK_PORT = int(os.getenv("SOFOS_SPOTIFY_CALLBACK_PORT", "8765"))
 SPOTIFY_REDIRECT_URI = os.getenv(
     "SPOTIFY_REDIRECT_URI", f"http://127.0.0.1:{SPOTIFY_CALLBACK_PORT}/callback"
 )
+# Testado ao vivo: com PKCE (sem client secret), toda ação de LER (busca,
+# música atual, dispositivos) e de TOCAR funcionava, mas escrever em
+# playlist (adicionar/remover música) sempre voltava 403 Forbidden — mesmo
+# com escopo certo, dono certo, token novo. O IronTrack (mesmo app, mesma
+# conta) usa Authorization Code padrão (com secret) e nunca teve esse
+# problema. Client secret só em .env (nunca no git) — sem ele, o login
+# volta pro PKCE sozinho (SPOTIFY_USA_CLIENT_SECRET fica False).
+SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET", "")
 
 # Gravações automáticas de 15s que o alarme de movimento (alarme.py) tira
 # da webcam do quarto (webcam.py) quando o PIR detecta movimento com o
