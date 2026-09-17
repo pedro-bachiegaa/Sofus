@@ -525,6 +525,55 @@ def tocar_musica(nome_musica: str) -> str:
     return f"Tocando \"{faixa['nome']} — {faixa['artista']}\"."
 
 
+def tocar_playlist(nome_playlist: str, aleatorio: bool = False, musica_inicial: str | None = None) -> str:
+    """Toca a playlist inteira (context_uri, não uma lista de faixas) —
+    diferente de tocar_musica/tocar_musica_dispositivo, que tocam UMA
+    faixa. musica_inicial vira o "offset" de onde a playlist começa;
+    aleatorio liga o shuffle ANTES de mandar tocar (Spotify recomenda essa
+    ordem — ligar depois de já estar tocando é menos confiável)."""
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        playlist = _achar_playlist(nome_playlist)
+    except Exception as e:
+        return f"Não consegui listar suas playlists do Spotify: {e}"
+    if playlist is None:
+        return f"Não achei nenhuma playlist sua parecida com '{nome_playlist}'."
+
+    faixa_inicial = None
+    if musica_inicial:
+        try:
+            faixa_inicial = _buscar_faixa(musica_inicial)
+        except Exception as e:
+            return f"Não consegui buscar '{musica_inicial}' no Spotify: {e}"
+        if faixa_inicial is None:
+            return (
+                f"Achei a playlist \"{playlist['nome']}\", mas não achei nenhuma música parecida com "
+                f"'{musica_inicial}' nela pra começar por ela."
+            )
+
+    try:
+        if aleatorio:
+            resp = requests.put(f"{API_BASE}/me/player/shuffle", headers=_headers(), params={"state": "true"}, timeout=10)
+            _levantar_se_erro(resp)
+
+        corpo: dict = {"context_uri": f"spotify:playlist:{playlist['id']}"}
+        if faixa_inicial:
+            corpo["offset"] = {"uri": faixa_inicial["uri"]}
+        resp = requests.put(f"{API_BASE}/me/player/play", headers=_headers(), json=corpo, timeout=10)
+        _levantar_se_erro(resp)
+    except Exception as e:
+        return f"Achei a playlist \"{playlist['nome']}\", mas não consegui tocar: {e}"
+
+    detalhes = []
+    if aleatorio:
+        detalhes.append("em ordem aleatória")
+    if faixa_inicial:
+        detalhes.append(f"começando por \"{faixa_inicial['nome']} — {faixa_inicial['artista']}\"")
+    sufixo = f" ({', '.join(detalhes)})" if detalhes else ""
+    return f"Tocando a playlist \"{playlist['nome']}\"{sufixo}."
+
+
 # ── Regex fast-path (chat/voz, ver widget.py) ────────────────────────────
 # Mesmo motivo de matematica.py's eh_pedido_de_resolver_matematica: testado
 # ao vivo que o modelo local (qwen2.5:7b) às vezes só CONVERSA sobre
@@ -570,6 +619,27 @@ _PEDIDO_ADICIONAR_MUSICA = re.compile(
     re.IGNORECASE,
 )
 
+# Checadas ANTES de _PEDIDO_TOCAR_DISPOSITIVO/_PEDIDO_TOCAR_MUSICA de
+# propósito: a palavra "playlist" torna a intenção inequívoca (tocar a
+# PLAYLIST inteira via context_uri, não uma faixa via uris) — sem checar
+# antes, "toca a playlist Rap" cairia no padrão genérico de tocar UMA
+# música e tentaria buscar "a playlist Rap" como nome de faixa.
+_PEDIDO_TOCAR_PLAYLIST_INICIO = re.compile(
+    r"\btoca[r]?\s+(a\s+|minha\s+)?playlist\s+(?P<playlist>.+?)\s+"
+    r"(come[çc]ando\s+(por|com|de)|a\s+partir\s+d[ae])\s+(?P<musica_inicial>.+?)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+_PEDIDO_TOCAR_PLAYLIST_ALEATORIA = re.compile(
+    r"\btoca[r]?\s+(a\s+|minha\s+)?playlist\s+(?P<playlist>.+?)\s+"
+    r"(aleat[óo]ri[oa]|embaralhad[ao]|no\s+shuffle|com\s+shuffle)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+_PEDIDO_TOCAR_PLAYLIST = re.compile(
+    r"\btoca[r]?\s+(a\s+|minha\s+)?playlist\s+(?P<playlist>.+?)\s*[.!?]*\s*$", re.IGNORECASE
+)
+
 _PEDIDO_TOCAR_DISPOSITIVO = re.compile(
     r"\btoca[r]?\s+(a\s+m[úu]sica\s+)?(?P<musica>.+?)\s+(no|na|em)\s+(?P<dispositivo>.+?)\s*[.!?]*\s*$",
     re.IGNORECASE,
@@ -590,6 +660,9 @@ def eh_pedido_spotify(texto: str) -> bool:
         or _PEDIDO_ADICIONAR_ATUAL.search(texto)
         or _PEDIDO_REMOVER_MUSICA.search(texto)
         or _PEDIDO_ADICIONAR_MUSICA.search(texto)
+        or _PEDIDO_TOCAR_PLAYLIST_INICIO.search(texto)
+        or _PEDIDO_TOCAR_PLAYLIST_ALEATORIA.search(texto)
+        or _PEDIDO_TOCAR_PLAYLIST.search(texto)
         or _PEDIDO_TOCAR_DISPOSITIVO.search(texto)
         or _PEDIDO_TOCAR_MUSICA.search(texto)
         or _PEDIDO_LISTAR_DISPOSITIVOS.search(texto)
@@ -630,6 +703,18 @@ def resolver_pedido_spotify(texto: str) -> str | None:
     m = _PEDIDO_ADICIONAR_MUSICA.search(texto)
     if m:
         return adicionar_musica_playlist(_limpar(m.group("musica")), _limpar(m.group("playlist")))
+
+    m = _PEDIDO_TOCAR_PLAYLIST_INICIO.search(texto)
+    if m:
+        return tocar_playlist(_limpar(m.group("playlist")), musica_inicial=_limpar(m.group("musica_inicial")))
+
+    m = _PEDIDO_TOCAR_PLAYLIST_ALEATORIA.search(texto)
+    if m:
+        return tocar_playlist(_limpar(m.group("playlist")), aleatorio=True)
+
+    m = _PEDIDO_TOCAR_PLAYLIST.search(texto)
+    if m:
+        return tocar_playlist(_limpar(m.group("playlist")))
 
     m = _PEDIDO_TOCAR_DISPOSITIVO.search(texto)
     if m:
@@ -785,6 +870,33 @@ SPOTIFY_TOCAR_MUSICA_TOOL = {
     },
 }
 
+SPOTIFY_TOCAR_PLAYLIST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_tocar_playlist",
+        "description": (
+            "Toca uma playlist INTEIRA do usuário (não uma música só). Use quando o usuário pedir pra tocar/"
+            "colocar uma playlist, opcionalmente em ordem aleatória (shuffle) e/ou começando por uma música "
+            "específica dentro dela."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nome_playlist": {"type": "string", "description": "Nome (ou parte do nome) da playlist do usuário."},
+                "aleatorio": {
+                    "type": "boolean",
+                    "description": "true se o usuário pediu ordem aleatória/embaralhada/shuffle.",
+                },
+                "musica_inicial": {
+                    "type": "string",
+                    "description": "Nome da música pra começar a playlist por ela, se o usuário especificou uma. Omita se não foi pedido.",
+                },
+            },
+            "required": ["nome_playlist"],
+        },
+    },
+}
+
 
 def spotify_adicionar_musica_playlist(nome_musica: str, nome_playlist: str) -> str:
     return adicionar_musica_playlist(nome_musica, nome_playlist)
@@ -812,3 +924,7 @@ def spotify_tocar_musica_dispositivo(nome_musica: str, nome_dispositivo: str) ->
 
 def spotify_tocar_musica(nome_musica: str) -> str:
     return tocar_musica(nome_musica)
+
+
+def spotify_tocar_playlist(nome_playlist: str, aleatorio: bool = False, musica_inicial: str | None = None) -> str:
+    return tocar_playlist(nome_playlist, aleatorio=aleatorio, musica_inicial=musica_inicial)
