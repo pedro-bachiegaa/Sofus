@@ -437,6 +437,45 @@ def adicionar_atual_playlist(nome_playlist: str) -> str:
     return f"Adicionei \"{atual['nome']} — {atual['artista']}\" (a que tá tocando agora) na playlist \"{playlist['nome']}\"."
 
 
+def proxima_faixa() -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        resp = requests.post(f"{API_BASE}/me/player/next", headers=_headers(), timeout=10)
+        _levantar_se_erro(resp)
+    except Exception as e:
+        if "404" in str(e):
+            return "Não tem nenhum dispositivo do Spotify ativo agora pra pular de música."
+        return f"Não consegui pular pra próxima música: {e}"
+
+    try:
+        atual = obter_musica_atual()
+    except Exception:
+        atual = None
+    return f"Próxima: \"{atual['nome']}\" — {atual['artista']}." if atual else "Pulei pra próxima música."
+
+
+def faixa_anterior() -> str:
+    """Simétrico a proxima_faixa (ver feedback sobre cobertura simétrica
+    afirmativo/negativo do projeto) — "volta a música" merece o mesmo
+    tratamento de "próxima música", não só uma direção."""
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        resp = requests.post(f"{API_BASE}/me/player/previous", headers=_headers(), timeout=10)
+        _levantar_se_erro(resp)
+    except Exception as e:
+        if "404" in str(e):
+            return "Não tem nenhum dispositivo do Spotify ativo agora pra voltar a música."
+        return f"Não consegui voltar pra música anterior: {e}"
+
+    try:
+        atual = obter_musica_atual()
+    except Exception:
+        atual = None
+    return f"Voltando: \"{atual['nome']}\" — {atual['artista']}." if atual else "Voltei pra música anterior."
+
+
 def dispositivos_texto() -> str:
     if not esta_conectado():
         return "O Sofos ainda não tá conectado ao Spotify."
@@ -595,6 +634,18 @@ _PEDIDO_LISTAR_DISPOSITIVOS = re.compile(
     r"\bdispositivos?\b.*\bspotify\b|\bspotify\b.*\bdispositivos?\b", re.IGNORECASE
 )
 
+_PEDIDO_PROXIMA_FAIXA = re.compile(
+    r"\b(pr[óo]xima\s+(m[úu]sica|faixa)|pul(a|ar)\s+(essa\s+|a\s+)?m[úu]sica|passa\s+(essa\s+|a\s+)?m[úu]sica)\b",
+    re.IGNORECASE,
+)
+
+# Simétrico a _PEDIDO_PROXIMA_FAIXA de propósito (ver feedback do projeto
+# sobre cobertura simétrica afirmativo/negativo) — "volta"/"anterior"
+# merecem o mesmo cuidado de regex que "próxima"/"pula".
+_PEDIDO_FAIXA_ANTERIOR = re.compile(
+    r"\b(m[úu]sica\s+anterior|faixa\s+anterior|volt(a|ar)\s+(essa\s+|a\s+)?m[úu]sica)\b", re.IGNORECASE
+)
+
 # Checado ANTES de _PEDIDO_ADICIONAR_MUSICA de propósito: "bota essa
 # música/a que eu tô ouvindo na playlist X" não tem nome de faixa nenhum
 # pra buscar — sem essa ordem, o padrão genérico abaixo tentaria (e
@@ -667,6 +718,8 @@ def eh_pedido_spotify(texto: str) -> bool:
         or _PEDIDO_TOCAR_MUSICA.search(texto)
         or _PEDIDO_LISTAR_DISPOSITIVOS.search(texto)
         or _PEDIDO_MUSICA_ATUAL.search(texto)
+        or _PEDIDO_PROXIMA_FAIXA.search(texto)
+        or _PEDIDO_FAIXA_ANTERIOR.search(texto)
     )
 
 
@@ -729,6 +782,12 @@ def resolver_pedido_spotify(texto: str) -> str | None:
 
     if _PEDIDO_MUSICA_ATUAL.search(texto):
         return musica_atual_texto()
+
+    if _PEDIDO_PROXIMA_FAIXA.search(texto):
+        return proxima_faixa()
+
+    if _PEDIDO_FAIXA_ANTERIOR.search(texto):
+        return faixa_anterior()
 
     return None
 
@@ -832,6 +891,24 @@ SPOTIFY_LISTAR_DISPOSITIVOS_TOOL = {
     },
 }
 
+SPOTIFY_PROXIMA_FAIXA_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_proxima_faixa",
+        "description": "Pula pra próxima música da fila no Spotify. Não recebe argumento nenhum.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+SPOTIFY_FAIXA_ANTERIOR_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_faixa_anterior",
+        "description": "Volta pra música anterior no Spotify. Não recebe argumento nenhum.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
 SPOTIFY_TOCAR_MUSICA_DISPOSITIVO_TOOL = {
     "type": "function",
     "function": {
@@ -916,6 +993,14 @@ def spotify_adicionar_atual_playlist(nome_playlist: str) -> str:
 
 def spotify_listar_dispositivos() -> str:
     return dispositivos_texto()
+
+
+def spotify_proxima_faixa() -> str:
+    return proxima_faixa()
+
+
+def spotify_faixa_anterior() -> str:
+    return faixa_anterior()
 
 
 def spotify_tocar_musica_dispositivo(nome_musica: str, nome_dispositivo: str) -> str:

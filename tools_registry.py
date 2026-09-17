@@ -76,6 +76,8 @@ from spotify import (
     SPOTIFY_LISTAR_DISPOSITIVOS_TOOL,
     SPOTIFY_MUSICA_ATUAL_TOOL,
     SPOTIFY_REMOVER_MUSICA_PLAYLIST_TOOL,
+    SPOTIFY_FAIXA_ANTERIOR_TOOL,
+    SPOTIFY_PROXIMA_FAIXA_TOOL,
     SPOTIFY_TOCAR_MUSICA_DISPOSITIVO_TOOL,
     SPOTIFY_TOCAR_MUSICA_TOOL,
     SPOTIFY_TOCAR_PLAYLIST_TOOL,
@@ -86,6 +88,8 @@ from spotify import (
     spotify_listar_dispositivos,
     spotify_musica_atual,
     spotify_remover_musica_playlist,
+    spotify_faixa_anterior,
+    spotify_proxima_faixa,
     spotify_tocar_musica,
     spotify_tocar_musica_dispositivo,
     spotify_tocar_playlist,
@@ -224,6 +228,8 @@ REGISTRO: dict[str, Tool] = {
     ),
     "spotify_tocar_musica": Tool(SPOTIFY_TOCAR_MUSICA_TOOL, spotify_tocar_musica, "media.spotify"),
     "spotify_tocar_playlist": Tool(SPOTIFY_TOCAR_PLAYLIST_TOOL, spotify_tocar_playlist, "media.spotify"),
+    "spotify_proxima_faixa": Tool(SPOTIFY_PROXIMA_FAIXA_TOOL, spotify_proxima_faixa, "media.spotify"),
+    "spotify_faixa_anterior": Tool(SPOTIFY_FAIXA_ANTERIOR_TOOL, spotify_faixa_anterior, "media.spotify"),
 }
 
 SCHEMAS = [tool.schema for tool in REGISTRO.values()]
