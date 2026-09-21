@@ -613,6 +613,130 @@ def tocar_playlist(nome_playlist: str, aleatorio: bool = False, musica_inicial: 
     return f"Tocando a playlist \"{playlist['nome']}\"{sufixo}."
 
 
+def pausar() -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        resp = requests.put(f"{API_BASE}/me/player/pause", headers=_headers(), timeout=10)
+        _levantar_se_erro(resp)
+    except Exception as e:
+        if "404" in str(e):
+            return "Não tem nenhum dispositivo do Spotify ativo agora pra pausar."
+        return f"Não consegui pausar: {e}"
+    return "Pausei o Spotify."
+
+
+def retomar() -> str:
+    """Sem uris/context_uri no corpo — o Spotify retoma de onde parou
+    sozinho (diferente de tocar_musica, que sempre troca pra uma faixa
+    NOVA)."""
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        resp = requests.put(f"{API_BASE}/me/player/play", headers=_headers(), timeout=10)
+        _levantar_se_erro(resp)
+    except Exception as e:
+        if "404" in str(e):
+            return "Não tem nenhum dispositivo do Spotify ativo agora pra retomar."
+        return f"Não consegui retomar a música: {e}"
+    return "Retomei o Spotify."
+
+
+def repetir(modo: str) -> str:
+    """modo: "track" (repete só a música atual em loop), "context" (repete
+    a playlist/álbum inteiro), "off" (desliga o repeat)."""
+    if modo not in ("track", "context", "off"):
+        return f"Modo de repeat inválido: '{modo}' (use música, playlist ou desligado)."
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        resp = requests.put(f"{API_BASE}/me/player/repeat", headers=_headers(), params={"state": modo}, timeout=10)
+        _levantar_se_erro(resp)
+    except Exception as e:
+        if "404" in str(e):
+            return "Não tem nenhum dispositivo do Spotify ativo agora pra mexer no repeat."
+        return f"Não consegui mudar o repeat: {e}"
+    frase = {"track": "Repeat ligado só nessa música.", "context": "Repeat ligado pra playlist/álbum inteiro.", "off": "Repeat desligado."}
+    return frase[modo]
+
+
+def adicionar_fila(nome_musica: str) -> str:
+    """Diferente de tocar_musica: entra DEPOIS da faixa atual, sem
+    interromper o que já está tocando."""
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify — peça pra eu conectar primeiro."
+    try:
+        faixa = _buscar_faixa(nome_musica)
+    except Exception as e:
+        return f"Não consegui buscar essa música no Spotify: {e}"
+    if faixa is None:
+        return f"Não achei nenhuma música parecida com '{nome_musica}' no Spotify."
+
+    try:
+        resp = requests.post(
+            f"{API_BASE}/me/player/queue", headers=_headers(), params={"uri": faixa["uri"]}, timeout=10
+        )
+        _levantar_se_erro(resp)
+    except Exception as e:
+        if "404" in str(e):
+            return (
+                f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não tem nenhum dispositivo do Spotify "
+                "ativo agora pra colocar na fila."
+            )
+        return f"Achei \"{faixa['nome']} — {faixa['artista']}\", mas não consegui colocar na fila: {e}"
+    return f"Coloquei \"{faixa['nome']} — {faixa['artista']}\" na fila."
+
+
+def listar_playlists_texto() -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify."
+    try:
+        playlists = _listar_playlists()
+    except Exception as e:
+        return f"Não consegui listar suas playlists do Spotify: {e}"
+    if not playlists:
+        return "Você não tem nenhuma playlist no Spotify."
+    linhas = "\n".join(f"- {p['nome']}" for p in playlists)
+    return f"Suas playlists do Spotify:\n{linhas}"
+
+
+def historico_recente_texto() -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify."
+    try:
+        resp = requests.get(f"{API_BASE}/me/player/recently-played", headers=_headers(), params={"limit": 10}, timeout=10)
+        _levantar_se_erro(resp)
+    except Exception as e:
+        return f"Não consegui ver o histórico do Spotify: {e}"
+    itens = resp.json().get("items", [])
+    if not itens:
+        return "Não achei nenhuma música no seu histórico recente do Spotify."
+    linhas = []
+    for item in itens:
+        faixa = item.get("track", {})
+        nome = faixa.get("name", "?")
+        artistas = ", ".join(a["name"] for a in faixa.get("artists", []))
+        linhas.append(f"- {nome} — {artistas}")
+    return "Últimas músicas que você ouviu no Spotify:\n" + "\n".join(linhas)
+
+
+def mais_ouvidas_texto() -> str:
+    if not esta_conectado():
+        return "O Sofos ainda não tá conectado ao Spotify."
+    try:
+        resp = requests.get(
+            f"{API_BASE}/me/top/tracks", headers=_headers(), params={"limit": 10, "time_range": "short_term"}, timeout=10
+        )
+        _levantar_se_erro(resp)
+    except Exception as e:
+        return f"Não consegui ver suas músicas mais ouvidas: {e}"
+    itens = resp.json().get("items", [])
+    if not itens:
+        return "Não achei dados suficientes de escuta recente pra saber suas músicas mais ouvidas."
+    linhas = [f"- {faixa['name']} — {', '.join(a['name'] for a in faixa.get('artists', []))}" for faixa in itens]
+    return "Suas músicas mais ouvidas no Spotify (últimas semanas):\n" + "\n".join(linhas)
+
+
 # ── Regex fast-path (chat/voz, ver widget.py) ────────────────────────────
 # Mesmo motivo de matematica.py's eh_pedido_de_resolver_matematica: testado
 # ao vivo que o modelo local (qwen2.5:7b) às vezes só CONVERSA sobre
@@ -644,6 +768,51 @@ _PEDIDO_PROXIMA_FAIXA = re.compile(
 # merecem o mesmo cuidado de regex que "próxima"/"pula".
 _PEDIDO_FAIXA_ANTERIOR = re.compile(
     r"\b(m[úu]sica\s+anterior|faixa\s+anterior|volt(a|ar)\s+(essa\s+|a\s+)?m[úu]sica)\b", re.IGNORECASE
+)
+
+_PEDIDO_PAUSAR = re.compile(r"\bpausa[r]?\s+(a\s+m[úu]sica|o\s+spotify)\b|\bp[áa]ra\s+(a\s+)?m[úu]sica\b", re.IGNORECASE)
+
+_PEDIDO_RETOMAR = re.compile(
+    r"\b(continua|retoma|despausa)[r]?\s+(a\s+m[úu]sica|o\s+spotify|tocando)\b|\bcontinua\s+tocando\b", re.IGNORECASE
+)
+
+# Checado ANTES de _PEDIDO_REPETIR_PLAYLIST/_PEDIDO_REPETIR_OFF de
+# propósito: "repete a playlist"/"tira o repeat" não podem cair aqui.
+_PEDIDO_REPETIR_MUSICA = re.compile(
+    r"\brepet(e|ir)\s+(essa\s+|a\s+)?m[úu]sica\b|\b(fica|ficar)\s+repetindo\s+(essa\s+|a\s+)?m[úu]sica\b|"
+    r"\bcoloca\s+(essa\s+)?m[úu]sica\s+em\s+loop\b",
+    re.IGNORECASE,
+)
+
+_PEDIDO_REPETIR_PLAYLIST = re.compile(
+    r"\brepet(e|ir)\s+(a\s+)?playlist\b|\brepet(e|ir)\s+tudo\b|\b(fica|ficar)\s+repetindo\s+(a\s+)?playlist\b",
+    re.IGNORECASE,
+)
+
+_PEDIDO_REPETIR_OFF = re.compile(
+    r"\b(tira|desliga|desativa)[r]?\s+o\s+repeat\b|\bpara\s+de\s+repetir\b|\bsai\s+do\s+repeat\b", re.IGNORECASE
+)
+
+# Checado ANTES de _PEDIDO_ADICIONAR_MUSICA de propósito: "coloca X na
+# FILA" é um pedido diferente de "coloca X na PLAYLIST" — fila não mexe em
+# playlist nenhuma, só entra depois da faixa atual sem interromper.
+_PEDIDO_ADICIONAR_FILA = re.compile(
+    r"\b(coloca|adiciona|bota|p[õo]e)\s+(a\s+m[úu]sica\s+)?(?P<musica>.+?)\s+na\s+fila\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+_PEDIDO_LISTAR_PLAYLISTS = re.compile(
+    r"\b(quais|que)\s+playlists?\s+eu\s+tenho\b|\bminhas\s+playlists?\b|\blista[r]?\s+(minhas\s+)?playlists?\b",
+    re.IGNORECASE,
+)
+
+_PEDIDO_HISTORICO_RECENTE = re.compile(
+    r"\b([úu]ltimas?\s+m[úu]sicas?\s+(que\s+)?(eu\s+)?ouvi|o\s+que\s+eu\s+ouvi\s+antes|hist[óo]rico\s+(do\s+)?spotify)\b",
+    re.IGNORECASE,
+)
+
+_PEDIDO_MAIS_OUVIDAS = re.compile(
+    r"\bm[úu]sicas?\s+mais\s+(ouvidas?|tocadas?|escutadas?)\b|\btop\s+m[úu]sicas?\b", re.IGNORECASE
 )
 
 # Checado ANTES de _PEDIDO_ADICIONAR_MUSICA de propósito: "bota essa
@@ -710,6 +879,7 @@ def eh_pedido_spotify(texto: str) -> bool:
         or _PEDIDO_DESCONECTAR.search(texto)
         or _PEDIDO_ADICIONAR_ATUAL.search(texto)
         or _PEDIDO_REMOVER_MUSICA.search(texto)
+        or _PEDIDO_ADICIONAR_FILA.search(texto)
         or _PEDIDO_ADICIONAR_MUSICA.search(texto)
         or _PEDIDO_TOCAR_PLAYLIST_INICIO.search(texto)
         or _PEDIDO_TOCAR_PLAYLIST_ALEATORIA.search(texto)
@@ -720,6 +890,14 @@ def eh_pedido_spotify(texto: str) -> bool:
         or _PEDIDO_MUSICA_ATUAL.search(texto)
         or _PEDIDO_PROXIMA_FAIXA.search(texto)
         or _PEDIDO_FAIXA_ANTERIOR.search(texto)
+        or _PEDIDO_PAUSAR.search(texto)
+        or _PEDIDO_RETOMAR.search(texto)
+        or _PEDIDO_REPETIR_MUSICA.search(texto)
+        or _PEDIDO_REPETIR_PLAYLIST.search(texto)
+        or _PEDIDO_REPETIR_OFF.search(texto)
+        or _PEDIDO_LISTAR_PLAYLISTS.search(texto)
+        or _PEDIDO_HISTORICO_RECENTE.search(texto)
+        or _PEDIDO_MAIS_OUVIDAS.search(texto)
     )
 
 
@@ -752,6 +930,10 @@ def resolver_pedido_spotify(texto: str) -> str | None:
     m = _PEDIDO_REMOVER_MUSICA.search(texto)
     if m:
         return remover_musica_playlist(_limpar(m.group("musica")), _limpar(m.group("playlist")))
+
+    m = _PEDIDO_ADICIONAR_FILA.search(texto)
+    if m:
+        return adicionar_fila(_limpar(m.group("musica")))
 
     m = _PEDIDO_ADICIONAR_MUSICA.search(texto)
     if m:
@@ -788,6 +970,30 @@ def resolver_pedido_spotify(texto: str) -> str | None:
 
     if _PEDIDO_FAIXA_ANTERIOR.search(texto):
         return faixa_anterior()
+
+    if _PEDIDO_PAUSAR.search(texto):
+        return pausar()
+
+    if _PEDIDO_RETOMAR.search(texto):
+        return retomar()
+
+    if _PEDIDO_REPETIR_MUSICA.search(texto):
+        return repetir("track")
+
+    if _PEDIDO_REPETIR_PLAYLIST.search(texto):
+        return repetir("context")
+
+    if _PEDIDO_REPETIR_OFF.search(texto):
+        return repetir("off")
+
+    if _PEDIDO_LISTAR_PLAYLISTS.search(texto):
+        return listar_playlists_texto()
+
+    if _PEDIDO_HISTORICO_RECENTE.search(texto):
+        return historico_recente_texto()
+
+    if _PEDIDO_MAIS_OUVIDAS.search(texto):
+        return mais_ouvidas_texto()
 
     return None
 
@@ -974,6 +1180,91 @@ SPOTIFY_TOCAR_PLAYLIST_TOOL = {
     },
 }
 
+SPOTIFY_PAUSAR_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_pausar",
+        "description": "Pausa o que está tocando no Spotify agora. Não recebe argumento nenhum.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+SPOTIFY_RETOMAR_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_retomar",
+        "description": "Retoma/continua o que estava pausado no Spotify, de onde parou. Não recebe argumento nenhum.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+SPOTIFY_REPETIR_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_repetir",
+        "description": "Liga ou desliga o repeat (loop) no Spotify.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "modo": {
+                    "type": "string",
+                    "enum": ["track", "context", "off"],
+                    "description": (
+                        "'track' repete só a música atual em loop, 'context' repete a playlist/álbum "
+                        "inteiro, 'off' desliga o repeat."
+                    ),
+                },
+            },
+            "required": ["modo"],
+        },
+    },
+}
+
+SPOTIFY_ADICIONAR_FILA_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_adicionar_fila",
+        "description": (
+            "Busca uma música pelo nome no Spotify e coloca na FILA — toca depois da faixa atual, sem "
+            "interromper o que já está tocando agora. Diferente de spotify_tocar_musica, que troca a faixa na hora."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nome_musica": {"type": "string", "description": "Nome da música (e artista, se souber) a buscar no Spotify."},
+            },
+            "required": ["nome_musica"],
+        },
+    },
+}
+
+SPOTIFY_LISTAR_PLAYLISTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_listar_playlists",
+        "description": "Lista os NOMES de todas as playlists do usuário no Spotify. Não recebe argumento nenhum.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+SPOTIFY_HISTORICO_RECENTE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_historico_recente",
+        "description": "Lista as últimas músicas que o usuário ouviu no Spotify. Não recebe argumento nenhum.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
+SPOTIFY_MAIS_OUVIDAS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spotify_mais_ouvidas",
+        "description": "Lista as músicas mais ouvidas do usuário no Spotify nas últimas semanas. Não recebe argumento nenhum.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
 
 def spotify_adicionar_musica_playlist(nome_musica: str, nome_playlist: str) -> str:
     return adicionar_musica_playlist(nome_musica, nome_playlist)
@@ -1013,3 +1304,31 @@ def spotify_tocar_musica(nome_musica: str) -> str:
 
 def spotify_tocar_playlist(nome_playlist: str, aleatorio: bool = False, musica_inicial: str | None = None) -> str:
     return tocar_playlist(nome_playlist, aleatorio=aleatorio, musica_inicial=musica_inicial)
+
+
+def spotify_pausar() -> str:
+    return pausar()
+
+
+def spotify_retomar() -> str:
+    return retomar()
+
+
+def spotify_repetir(modo: str) -> str:
+    return repetir(modo)
+
+
+def spotify_adicionar_fila(nome_musica: str) -> str:
+    return adicionar_fila(nome_musica)
+
+
+def spotify_listar_playlists() -> str:
+    return listar_playlists_texto()
+
+
+def spotify_historico_recente() -> str:
+    return historico_recente_texto()
+
+
+def spotify_mais_ouvidas() -> str:
+    return mais_ouvidas_texto()
