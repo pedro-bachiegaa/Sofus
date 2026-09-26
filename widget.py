@@ -43,6 +43,7 @@ import vision
 import clique
 import agente
 import context_manager
+import groq_client
 import permissions
 import personality
 import reference_resolver
@@ -156,6 +157,8 @@ load_dotenv()
 
 OLLAMA_HOST  = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 MODELO_TEXTO = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+# Ver groq_client.py — sem essa chave, tudo continua 100% Ollama local.
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 # Modelo pequeno/rápido usado só para decidir qual ferramenta de tarefa
 # chamar (arquivo/script/site) — não precisa do peso do modelo de conversa.
 MODELO_TAREFAS = os.getenv("OLLAMA_FILE_PLANNING_MODEL", "llama3.2:3b")
@@ -1897,11 +1900,26 @@ class JanelaFlutuante:
                 *self._historico_conversa[-HISTORICO_CONVERSA_LIMITE:],
                 {"role": "user", "content": pergunta},
             ]
-            resposta = cliente.chat(
-                model=MODELO_TEXTO,
-                messages=mensagens,
-            )
-            texto = resposta["message"]["content"]
+            # Com GROQ_API_KEY configurada (config.py), esse passo final
+            # (nenhum Caso de regex acima bateu) roda num modelo maior via
+            # Groq, com ferramentas ativas — resolve pedidos como "Sofos,
+            # conecta o Spotify" que não batem em regex nenhum e antes só
+            # viravam conversa (o Ollama local aqui nunca teve tools=, por
+            # latência). Sem a chave, ou se a Groq falhar, cai pro Ollama
+            # local de sempre, sem ferramentas — mesmo comportamento de
+            # antes. Ver groq_client.py pro raciocínio completo.
+            texto = None
+            if GROQ_API_KEY:
+                try:
+                    texto = groq_client.responder_com_ferramentas(mensagens)
+                except Exception as e:
+                    print(f"[GROQ] falhou, caindo pro Ollama local: {e}")
+            if texto is None:
+                resposta = cliente.chat(
+                    model=MODELO_TEXTO,
+                    messages=mensagens,
+                )
+                texto = resposta["message"]["content"]
             self._historico_conversa.append({"role": "user", "content": pergunta})
             self._historico_conversa.append({"role": "assistant", "content": texto})
             # Guarda mais do que manda pro modelo (HISTORICO_CONVERSA_LIMITE),

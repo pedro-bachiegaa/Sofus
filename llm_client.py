@@ -5,6 +5,7 @@ from typing import Iterator
 
 import ollama
 
+import groq_client
 import permissions
 import reference_resolver
 import rotina
@@ -24,8 +25,9 @@ from alarme import (
     resolver_historico_alarme,
 )
 from arduino import resolver_pergunta_sensor
+from matematica import resolver_pedido_matematica
 from banco import resolver_pergunta_dados
-from config import OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
+from config import GROQ_API_KEY, OLLAMA_FILE_PLANNING_MODEL, OLLAMA_HOST, OLLAMA_MODEL, SOFOS_FILES_ROOT
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from db import get_all_messages, save_message
 from downloads import eh_pedido_de_download, resolver_download
@@ -605,6 +607,17 @@ def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
         save_message("assistant", resposta_historico_alarme)
         return
 
+    # Resolver problema de matemática pela câmera (matematica.py) —
+    # operação lenta (foto + modelo de visão), mas stream_reply já roda
+    # inteira fora da UI (rota /api/chat), então não trava nada bloquear
+    # aqui até o resultado sair.
+    resposta_matematica = resolver_pedido_matematica(user_message)
+    if resposta_matematica is not None:
+        full_reply_parts.append(resposta_matematica)
+        yield ("text", resposta_matematica)
+        save_message("assistant", resposta_matematica)
+        return
+
     # Lembretes, finanças (Nexo) e Doomsday (MCU) — mesmos detectores/
     # resolvers determinísticos do widget.py (lembretes.py/financas.py/
     # vingadores.py), replicados aqui porque essa função é o caminho
@@ -916,14 +929,29 @@ def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
     # this function) but no assistant reply ever is, leaving an orphaned
     # question in history — and, worse, total silence client-side instead
     # of any spoken acknowledgment that something went wrong.
-    # Sem tools=: anexar as 11 ferramentas em toda mensagem dobrava o prompt
-    # (~1500 tokens extras) e isso é avaliado do zero a cada request — sem
+    # Sem tools= no Ollama local: anexar as ferramentas em toda mensagem
+    # dobrava o prompt e isso é avaliado do zero a cada request — sem
     # ganho de cache do Ollama entre mensagens diferentes (testado). Um
     # "bom dia" caía de ~45s pra só ~25-30s cortando isso daqui, então as
     # ferramentas que dependiam da escolha do modelo (remember_fact,
-    # learn_from_wikipedia, learn_topic_deeply, search_knowledge) saíram do
-    # caminho padrão — arquivo/download/galeria continuam funcionando porque
-    # já são resolvidos antes, por regex (_resolve_file_request acima).
+    # learn_from_wikipedia, learn_topic_deeply, search_knowledge, e
+    # qualquer pedido — ex: Spotify — que não bata em nenhum regex acima)
+    # saíam do caminho padrão. Com GROQ_API_KEY configurada (config.py),
+    # groq_client.py resolve isso: modelo maior, rápido o bastante (LPU)
+    # pra ter as ferramentas ativas sem repetir esse custo de latência —
+    # ver comentário lá. Sem a chave, ou se a chamada à Groq falhar por
+    # qualquer motivo (rede, rate limit...), cai pro Ollama local de
+    # sempre, sem ferramentas, exatamente como já era.
+    if GROQ_API_KEY:
+        try:
+            texto = groq_client.responder_com_ferramentas(messages)
+            full_reply_parts.append(texto)
+            yield ("text", texto)
+            save_message("assistant", "".join(full_reply_parts))
+            return
+        except Exception as e:
+            print(f"[GROQ] falhou, caindo pro Ollama local: {e}")
+
     try:
         for chunk in client.chat(
             model=OLLAMA_MODEL,

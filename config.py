@@ -14,6 +14,18 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
 # doesn't need the main conversational model's weight.
 OLLAMA_FILE_PLANNING_MODEL = os.getenv("OLLAMA_FILE_PLANNING_MODEL", "llama3.2:3b")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+
+# Groq (groq_client.py) — modelo em nuvem OPCIONAL pro chat livre (a
+# resposta final quando nenhum regex de widget.py/llm_client.py bateu).
+# Sem essa chave, tudo continua exatamente como antes: só o Ollama local,
+# sem tools= (removido de propósito por latência — ver comentário em
+# llm_client.py). Com a chave, esse passo final passa a rodar com
+# ferramentas ativas de novo, só que num modelo grande o bastante e rápido
+# o bastante (Groq roda em LPU, não CPU local) pra reconhecer a intenção
+# certa mesmo com erro de fala/digitação, sem penalizar um "bom dia"
+# comum. Chave gratuita em console.groq.com/keys.
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 DB_PATH = os.getenv("SOFOS_DB_PATH", str(BASE_DIR / "sofos.db"))
 TTS_VOICE = os.getenv("SOFOS_TTS_VOICE", "pt-BR-AntonioNeural")
 
