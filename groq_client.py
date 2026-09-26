@@ -40,6 +40,30 @@ class GroqIndisponivelError(Exception):
     pass
 
 
+# Testado ao vivo: sem isso, o modelo da Groq (bem maior que o local)
+# respondia até uma pergunta comum ("queria saber mais sobre X") com
+# título, bullet points e TABELA em markdown — nunca acontecia com o
+# modelo local, que é simples demais pra formatar assim sozinho. Isso
+# quebra tanto a voz (TTS lê a resposta em voz alta — uma tabela virada
+# fala não faz sentido nenhum) quanto a UI (mostra texto cru, não
+# renderiza markdown). Anexado no fim do system message de quem chama,
+# nunca substitui a personalidade/regras que já vêm de lá.
+_INSTRUCAO_FORMATO = (
+    "\n\nResponda sempre em texto corrido, como se estivesse falando em voz "
+    "alta — nunca use markdown (sem #, sem **, sem tabelas, sem listas com "
+    "- ou números). Seja direto e conciso, não escreva um artigo."
+)
+
+
+def _com_instrucao_formato(mensagens: list[dict]) -> list[dict]:
+    mensagens = list(mensagens)
+    if mensagens and mensagens[0].get("role") == "system":
+        mensagens[0] = {**mensagens[0], "content": mensagens[0]["content"] + _INSTRUCAO_FORMATO}
+    else:
+        mensagens.insert(0, {"role": "system", "content": _INSTRUCAO_FORMATO.strip()})
+    return mensagens
+
+
 def responder_com_ferramentas(mensagens: list[dict]) -> str:
     """mensagens no formato Ollama/OpenAI ({"role": ..., "content": ...}).
     Levanta GroqIndisponivelError se a chave não estiver configurada ou a
@@ -54,7 +78,7 @@ def responder_com_ferramentas(mensagens: list[dict]) -> str:
             headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
             json={
                 "model": GROQ_MODEL,
-                "messages": mensagens,
+                "messages": _com_instrucao_formato(mensagens),
                 "tools": tools_registry.SCHEMAS,
                 "tool_choice": "auto",
                 "temperature": 0.4,
