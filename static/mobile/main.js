@@ -835,22 +835,39 @@ async function enviarArquivoPorEmail(filePath, nomeArquivo, button) {
 }
 
 // --- Câmera do quarto ---------------------------------------------------
-// <img> apontado direto pro /api/webcam/stream (MJPEG multipart) — o
-// navegador entende esse content-type nativamente, sem canvas nem JS extra
-// pra decodificar frame a frame. Autenticação é via cookie de sessão
-// (setado no login, ver /api/login em app.py), não pelo header
+// Poll de frame único (JPEG comum, /api/webcam/frame) em vez de um <img>
+// apontado direto pro stream MJPEG multipart (/api/webcam/stream) — visto
+// ao vivo que o Safari/iOS não decodifica multipart/x-mixed-replace num
+// <img>: a requisição chega normal no servidor (200 OK, câmera abre de
+// verdade), mas o navegador nunca dispara "load" e acaba mostrando ícone
+// de imagem quebrada. Um <img src> comum, recarregado a cada intervalo,
+// funciona em qualquer navegador — não é vídeo fluido, mas dá pra
+// posicionar algo na frente da câmera. Autenticação é via cookie de
+// sessão (setado no login, ver /api/login em app.py), não pelo header
 // Authorization, porque <img> não manda headers customizados.
 //
-// O stream só existe enquanto a <img> tem esse src: sair da aba limpa o
-// src, o que fecha a conexão HTTP e faz o servidor liberar a webcam (ver
-// finally em webcam.py) — ela não fica ligada à toa em segundo plano.
+// Cada frame agenda o próximo só depois de "load"/"error" resolver (em
+// vez de um setInterval fixo) — a câmera tem um aquecimento de ~2s por
+// abertura (ver WEBCAM_FRAMES_AQUECIMENTO em webcam.py), então um
+// intervalo fixo mais curto que isso só ia empilhar pedidos disputando a
+// mesma câmera.
+const CAMERA_POLL_INTERVALO_MS = 400;
+let cameraPollAtivo = false;
+
 function startCameraStream() {
   cameraStatus.textContent = "conectando...";
   cameraStream.hidden = true;
-  cameraStream.src = `/api/webcam/stream?t=${Date.now()}`;
+  cameraPollAtivo = true;
+  proximoFrameCamera();
+}
+
+function proximoFrameCamera() {
+  if (!cameraPollAtivo) return;
+  cameraStream.src = `/api/webcam/frame?t=${Date.now()}`;
 }
 
 function stopCameraStream() {
+  cameraPollAtivo = false;
   cameraStream.removeAttribute("src");
   cameraStream.hidden = true;
 }
@@ -858,11 +875,15 @@ function stopCameraStream() {
 cameraStream.addEventListener("load", () => {
   cameraStatus.textContent = "";
   cameraStream.hidden = false;
+  if (cameraPollAtivo) setTimeout(proximoFrameCamera, CAMERA_POLL_INTERVALO_MS);
 });
 
 cameraStream.addEventListener("error", () => {
   cameraStatus.textContent = "Não consegui abrir a câmera do quarto agora.";
   cameraStream.hidden = true;
+  // Tenta de novo depois (câmera pode ter ficado disponível de novo —
+  // ex: outra coisa que tava usando ela terminou).
+  if (cameraPollAtivo) setTimeout(proximoFrameCamera, CAMERA_POLL_INTERVALO_MS);
 });
 
 function showTab(tab) {

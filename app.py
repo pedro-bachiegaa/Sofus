@@ -36,6 +36,7 @@ from tts import synthesize_speech
 from webcam import (
     WebcamIndisponivelError,
     abrir_webcam,
+    capturar_frame_jpeg,
     content_type_mjpeg,
     domino_resetar,
     gerar_frames_mjpeg,
@@ -372,6 +373,18 @@ def webcam_stream(request: Request, _: None = Depends(require_auth)) -> Streamin
     except WebcamIndisponivelError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     return StreamingResponse(gerar_frames_mjpeg(captura, request), media_type=content_type_mjpeg())
+
+
+@app.get("/api/webcam/frame")
+def webcam_frame(_: None = Depends(require_auth)) -> Response:
+    """Um frame só (JPEG), pra aba Câmera do celular fazer polling em vez
+    de abrir o stream MJPEG multipart acima — ver comentário em
+    capturar_frame_jpeg (webcam.py) sobre por que o stream não funciona
+    no Safari/iOS."""
+    jpeg = capturar_frame_jpeg()
+    if jpeg is None:
+        raise HTTPException(status_code=503, detail="Não consegui abrir a webcam do quarto agora.")
+    return Response(content=jpeg, media_type="image/jpeg")
 
 
 @app.get("/api/webcam/domino-stream")

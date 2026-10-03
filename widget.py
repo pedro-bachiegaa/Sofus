@@ -65,6 +65,7 @@ from alarme import (
     resolver_desarmar_alarme,
     resolver_historico_alarme,
 )
+from matematica import eh_pedido_de_resolver_matematica, resolver_pedido_matematica
 from spotify import eh_pedido_spotify, resolver_pedido_spotify
 from financas import (
     eh_pedido_de_registrar_gasto,
@@ -1410,6 +1411,18 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2ez2: Resolver problema de matemática pela câmera
+        # (matematica.py) — "resolve essa conta/continha". Operação lenta
+        # (foto + modelo de visão), mas roda inteira dentro da própria
+        # thread abaixo, então não trava a UI nem a leitura do Arduino.
+        if eh_pedido_de_resolver_matematica(texto):
+            threading.Thread(
+                target=self._executar_problema_matematica,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 2ez3: Spotify (spotify.py) — conectar/desconectar,
         # adicionar/remover música de playlist, música atual, dispositivos,
         # tocar em um dispositivo. Regex cobre as frases mais comuns antes
@@ -1811,6 +1824,10 @@ class JanelaFlutuante:
             return
         if eh_pergunta_sobre_historico_alarme(texto):
             self._executar_historico_alarme(texto)
+            return
+
+        if eh_pedido_de_resolver_matematica(texto):
+            self._executar_problema_matematica(texto)
             return
 
         if eh_pedido_spotify(texto):
@@ -2734,6 +2751,26 @@ class JanelaFlutuante:
                 voz.falar(resultado)
         except Exception as e:
             self._mostrar("erro", f"Erro ao consultar o histórico do alarme: {e}\n\n")
+            self._atualizar_status("Erro.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_problema_matematica(self, texto: str):
+        """"Resolve essa conta/continha" (matematica.py) — tira uma foto da
+        câmera do quarto, o modelo de visão só transcreve a expressão, e o
+        cálculo de verdade roda em código puro (nunca confia na conta que
+        o modelo de visão "faz" sozinho)."""
+        self._atualizar_status("Lendo o problema na câmera...")
+        self._desabilitar_botoes()
+        try:
+            resultado = resolver_pedido_matematica(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao resolver o problema: {e}\n\n")
             self._atualizar_status("Erro.")
         finally:
             self._habilitar_botoes()

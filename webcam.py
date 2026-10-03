@@ -443,3 +443,41 @@ def gravar_clipe(duracao_segundos: float, destino: Path) -> bool:
         destino.unlink(missing_ok=True)
         return False
     return True
+
+
+# ── Captura de foto única (leitura de problema de matemática, ver
+# matematica.py) ───────────────────────────────────────────────────────
+# Mesma exclusividade de dispositivo de abrir_webcam() — se algo mais já
+# tiver a câmera aberta, falha igual pros streams/gravação acima.
+def capturar_foto() -> np.ndarray | None:
+    """Um frame só da webcam do quarto, ou None se a câmera não abriu ou
+    não saiu nenhum frame de verdade — nunca lança, quem chama decide o
+    que fazer com a falha."""
+    try:
+        captura = abrir_webcam()
+    except WebcamIndisponivelError:
+        return None
+    try:
+        ok, frame = _ler_frame(captura)
+    finally:
+        captura.release()
+    return frame if ok else None
+
+
+# ── Aba Câmera do celular (polling de frame único, ver app.py) ─────────
+# Testado ao vivo: o Safari/iOS não decodifica multipart/x-mixed-replace
+# dentro de um <img> — a requisição do stream (/api/webcam/stream) chega
+# normal no servidor (200 OK, câmera abre, mediapipe inicializa), mas o
+# navegador nunca renderiza nada e acaba mostrando ícone de imagem
+# quebrada. Um JPEG comum recarregado a cada intervalo (ver
+# CAMERA_POLL_INTERVALO_MS em static/mobile/main.js) funciona em
+# qualquer navegador — não é vídeo fluido, mas de sobra pra posicionar
+# algo (papel, objeto) na frente da câmera.
+def capturar_frame_jpeg() -> bytes | None:
+    """Como capturar_foto(), mas já como JPEG codificado. None se a
+    câmera não abriu ou não saiu frame nenhum."""
+    frame = capturar_foto()
+    if frame is None:
+        return None
+    ok_encode, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, WEBCAM_QUALIDADE_JPEG])
+    return buffer.tobytes() if ok_encode else None
