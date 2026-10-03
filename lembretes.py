@@ -95,6 +95,10 @@ _HORA_EXIGE_MARCADOR = re.compile(r"\b[àa]s\s*\d{1,2}|\b\d{1,2}[:h]\d{2}|\b\d{1
 # a expressão de data/hora — "lembra às 15h DE ligar" só deixa "ligar" se
 # tirar esse "de" também.
 _CONECTOR_INICIAL = re.compile(r"^\s*(de|que|pra|para|sobre)\s+", re.IGNORECASE)
+# Mesmo problema quando a data/hora vem no FIM: "ler spy family PARA as
+# 18:18", "comprar pão ATÉ as 17h" — tirar o horário deixava o conector
+# pendurado no final do título.
+_CONECTOR_FINAL = re.compile(r"\s+(pra|para|at[ée])\s*$", re.IGNORECASE)
 
 
 def _proxima_ocorrencia_dia_semana(base: datetime, dia_semana_alvo: int) -> datetime:
@@ -229,9 +233,12 @@ def interpretar_pedido(texto: str, agora: datetime | None = None):
 
 
 def _limpar_conteudo(restante: str) -> str:
-    sem_verbo = _VERBO_LEMBRAR.sub("", restante, count=1).strip()
+    # lstrip da pontuação antes do conector: "daqui a 2 minutos: testar
+    # relógio" sobrava como ": testar relógio".
+    sem_verbo = _VERBO_LEMBRAR.sub("", restante, count=1).strip().lstrip(":,-– ")
     sem_conector = _CONECTOR_INICIAL.sub("", sem_verbo).strip()
-    return re.sub(r"\s{2,}", " ", sem_conector).strip(" .,")
+    sem_conector = _CONECTOR_FINAL.sub("", sem_conector)
+    return re.sub(r"\s{2,}", " ", sem_conector).strip(" .,:")
 
 
 def eh_pedido_de_lembrete(texto: str) -> bool:
