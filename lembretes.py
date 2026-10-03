@@ -12,8 +12,7 @@ Avisa de três jeitos, cada um conferido a cada minuto:
     app fechado — dispara com antecedência configurável (padrão 1h antes,
     ver LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS em config.py), não na hora
     exata. Exige o celular ter aceitado notificações uma vez no /mobile.
-    Roda no app.py do servidor sempre ligado (ver iniciar_push_servidor),
-    não no widget.
+    Roda no relógio do servidor sempre ligado (relogio.py), não no widget.
   - Celular (banner): aparece no /mobile toda vez que abrir, futuros e
     vencidos juntos, até confirmar (ver db.listar_lembretes_pendentes) —
     complementa o push pra quando você tiver desativado notificação ou
@@ -315,31 +314,10 @@ def lembretes_checar_e_notificar() -> None:
         marcar_notificado_desktop(lembrete["id"])
 
 
-def iniciar_push_servidor() -> None:
-    """Sobe a thread que manda o Web Push dos lembretes, só na máquina com
-    SOFOS_SERVIDOR_ENVIA_PUSH=true (ver config.py) — chamado pelo app.py."""
-    import threading
-    import time
-
-    from config import SERVIDOR_ENVIA_PUSH
-
-    if not SERVIDOR_ENVIA_PUSH:
-        return
-
-    def loop() -> None:
-        while True:
-            try:
-                lembretes_checar_push()
-            except Exception as exc:
-                print(f"[lembretes] erro ao checar push: {exc}")
-            time.sleep(60)
-
-    threading.Thread(target=loop, daemon=True, name="lembretes-push").start()
-
-
 def lembretes_checar_push() -> None:
     """Manda um Web Push pro celular pra cada lembrete que já entrou na
-    janela de antecedência (ver LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS)."""
+    janela de antecedência (ver LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS).
+    Chamado pelo relógio do servidor (relogio.py), não pelo widget."""
     agora = datetime.now()
     for lembrete in listar_lembretes_pendentes_push():
         quando = datetime.fromisoformat(lembrete["quando"])

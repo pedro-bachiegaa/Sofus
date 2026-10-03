@@ -180,9 +180,8 @@ def sincronizar_lembretes_agenda() -> None:
     compromisso de hoje que está entrando na janela de antecedência —
     mesma ideia do financas.py's sincronizar_lembretes_contas_fixas,
     reaproveitando o sistema de lembretes que já existe em vez de
-    inventar um segundo mecanismo de aviso. Chamado pela mesma thread de
-    fundo que já confere lembretes/contas fixas a cada minuto (ver
-    widget.py's _checar_lembretes). Eventos de dia inteiro (sem hora)
+    inventar um segundo mecanismo de aviso. Chamado a cada minuto pelo
+    relógio do servidor sempre ligado (relogio.py). Eventos de dia inteiro (sem hora)
     ficam de fora — não tem um "antes" bem definido pra eles."""
     if not agenda_configurada():
         return

@@ -14,12 +14,12 @@
 #      lembretes.interpretar_pedido pra data/hora em vez de duplicar
 #      regex de calendário
 #    - Scheduler   → checar_tasks_e_executar, chamado periodicamente
-#      pela mesma thread de fundo que já confere lembretes (widget.py)
+#      pelo relógio do servidor sempre ligado (relogio.py)
 #    - API         → as funções públicas deste módulo (criar/listar/
 #      cancelar/editar/concluir)
 #
 #  Escopo atual (de propósito): a única "ação" que uma tarefa executa
-#  de verdade é notificar (toast do Windows). O campo `actions` já
+#  de verdade é notificar (vira um lembrete vencido). O campo `actions` já
 #  existe na Task Store pensando no futuro (abrir programa, rodar
 #  script...), mas rodar qualquer ação além de "notification" ainda
 #  não está implementado — cada uma delas vai precisar passar pelo
@@ -38,6 +38,7 @@ import context_manager
 from db import (
     atualizar_task,
     cancelar_task as _cancelar_task_db,
+    criar_lembrete,
     criar_task as _criar_task_db,
     listar_tasks,
     listar_tasks_ativas,
@@ -674,7 +675,12 @@ def _executar_acoes(task: dict) -> str:
     resultados = []
     for acao in acoes:
         if acao == "notification":
-            _notificar_desktop(task)
+            # Vira um lembrete vencido agora em vez de toast direto: quem
+            # dispara é o relógio do servidor (relogio.py, no notebook), onde
+            # um toast não seria visto por ninguém. Como lembrete, sai push
+            # pro celular pelo servidor e toast no PC pelo widget — mesma
+            # ideia de agenda.py/financas.py.
+            criar_lembrete(task["title"], datetime.now().isoformat(timespec="seconds"))
             resultados.append("notificado")
         else:
             raise ValueError(
@@ -694,9 +700,8 @@ def _notificar_desktop(task: dict) -> None:
 
 
 def checar_tasks_e_executar() -> None:
-    """Chamado periodicamente pela mesma thread de fundo que confere
-    lembretes (widget.py) — dispara toda tarefa vencida, uma de cada
-    vez, e decide o próximo estado dela (completed/scheduled/failed)."""
+    """Chamado periodicamente pelo relógio do servidor (relogio.py) —
+    dispara toda tarefa vencida, uma de cada vez, e decide o próximo estado dela (completed/scheduled/failed)."""
     agora = datetime.now()
     for task in tasks_vencidas(agora.isoformat()):
         marcar_task_executando(task["id"])

@@ -502,8 +502,8 @@ def contas_fixas_vencendo_hoje() -> list[dict]:
 # Reaproveita o lembretes.py que já existe em vez de inventar um segundo
 # sistema de aviso — uma conta fixa perto de vencer vira um lembrete comum
 # (toast + push + banner do /mobile), só criado automaticamente em vez de
-# por pedido. Chamado pela mesma thread de fundo que já confere lembretes
-# a cada minuto (ver widget.py's _checar_lembretes).
+# por pedido. Chamado a cada minuto pelo relógio do servidor sempre
+# ligado (relogio.py).
 
 DIAS_ANTECEDENCIA_CONTA_FIXA = 3
 

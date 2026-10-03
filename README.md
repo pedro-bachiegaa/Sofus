@@ -210,9 +210,11 @@ Arduino — que só existe nessa máquina).
    `%LOCALAPPDATA%\Sofos\ca`, fora do OneDrive), instale `Sofos-CA.crt`
    no iPhone e ative em Ajustes → Geral → Sobre → Ajustes de Confiança de
    Certificado. Aí o celular usa `https://<ip-tailscale>:8000/mobile`.
-6. **Push dos lembretes:** `setx SOFOS_SERVIDOR_ENVIA_PUSH true` só no
-   servidor — quem manda o push é o `app.py` dele, não o widget, pra
-   chegar mesmo com o PC desligado.
+6. **Relógio de fundo:** `setx SOFOS_SERVIDOR_PRINCIPAL true` só no
+   servidor — o `app.py` dele passa a rodar a cada minuto o push dos
+   lembretes, contas fixas, agenda, tarefas agendadas e rotina
+   (`relogio.py`), pra tudo funcionar mesmo com o PC desligado. O widget
+   fica só com o toast do Windows.
 
 Os streams MJPEG de dominó/leitor de cartas continuam só locais (usados só
 pela UI do próprio widget, nunca pelo celular).

@@ -72,7 +72,6 @@ from financas import (
     eh_pedido_de_resumo_financeiro,
     resolver_registrar_gasto,
     resolver_resumo_financeiro,
-    sincronizar_lembretes_contas_fixas,
 )
 from agenda import (
     eh_pedido_de_agenda_hoje,
@@ -81,7 +80,6 @@ from agenda import (
     resolver_agenda_hoje,
     resolver_compromisso_em_dia,
     resolver_proximo_compromisso,
-    sincronizar_lembretes_agenda,
 )
 from knowledge import buscar_conhecimento_relevante, ensinar_conhecimento, extrair_ensinamento, init_knowledge_db
 from resumo import deve_dar_resumo_hoje, marcar_resumo_dado_hoje, montar_resumo_do_dia
@@ -100,7 +98,6 @@ from vingadores import (
 )
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
 from tasks import (
-    checar_tasks_e_executar,
     eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
     eh_pedido_de_criar_task_evento,
@@ -2969,37 +2966,15 @@ class JanelaFlutuante:
         LEMBRETE_POLL_INTERVAL segundos, confere se algum lembrete venceu e
         dispara o toast do Windows pra cada um (ver
         lembretes.lembretes_checar_e_notificar — quem risca do banco pra
-        não notificar de novo é ela, aqui só chama). Também confere contas
-        fixas do Nexo perto de vencer (financas.py) e compromissos da
-        agenda entrando na janela de antecedência (agenda.py), criando um
-        lembrete comum pra cada um. Também é o "relógio" único do Task
-        Manager (tasks.py) — dispara toda tarefa agendada vencida (mesmo
-        processo do servidor mobile só lê/escreve tarefas via SQLite, não
-        roda scheduler próprio, pra não disparar a mesma tarefa duas
-        vezes). Cada checagem no seu próprio try/except, um Firestore/
-        Calendar fora do ar não trava as outras."""
+        não notificar de novo é ela, aqui só chama). Push, contas fixas,
+        agenda, tarefas agendadas e rotina rodam no relógio do servidor
+        sempre ligado (relogio.py), pra não dependerem do PC ligado."""
         while True:
             time.sleep(LEMBRETE_POLL_INTERVAL)
             try:
                 lembretes_checar_e_notificar()
             except Exception as e:
                 self._print_console(f"[lembretes] erro ao checar: {e}")
-            try:
-                sincronizar_lembretes_contas_fixas()
-            except Exception as e:
-                self._print_console(f"[financas] erro ao checar contas fixas: {e}")
-            try:
-                sincronizar_lembretes_agenda()
-            except Exception as e:
-                self._print_console(f"[agenda] erro ao checar compromissos: {e}")
-            try:
-                checar_tasks_e_executar()
-            except Exception as e:
-                self._print_console(f"[tasks] erro ao checar tarefas agendadas: {e}")
-            try:
-                rotina.reconciliar_hoje()
-            except Exception as e:
-                self._print_console(f"[rotina] erro ao reconciliar: {e}")
 
     def _print_console(self, texto: str):
         """Espelha no console (PowerShell) o que aparece na janela — antes
