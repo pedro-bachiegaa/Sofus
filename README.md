@@ -210,6 +210,9 @@ Arduino — que só existe nessa máquina).
    `%LOCALAPPDATA%\Sofos\ca`, fora do OneDrive), instale `Sofos-CA.crt`
    no iPhone e ative em Ajustes → Geral → Sobre → Ajustes de Confiança de
    Certificado. Aí o celular usa `https://<ip-tailscale>:8000/mobile`.
+6. **Push dos lembretes:** `setx SOFOS_SERVIDOR_ENVIA_PUSH true` só no
+   servidor — quem manda o push é o `app.py` dele, não o widget, pra
+   chegar mesmo com o PC desligado.
 
 Os streams MJPEG de dominó/leitor de cartas continuam só locais (usados só
 pela UI do próprio widget, nunca pelo celular).

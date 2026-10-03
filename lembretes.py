@@ -5,13 +5,15 @@ motivo do downloads.py — um modelo pequeno rodando local é ruim de
 propósito em aritmética de data ("amanhã" vs hoje, que dia é sexta que
 vem), e aqui não sobra ambiguidade real pra justificar passar por ele.
 
-Avisa de três jeitos, todos via a mesma thread de fundo em widget.py que
-confere a cada minuto (ver lembretes_checar_e_notificar):
-  - Desktop: toast do Windows, na hora exata do lembrete.
+Avisa de três jeitos, cada um conferido a cada minuto:
+  - Desktop: toast do Windows, na hora exata do lembrete (thread de fundo
+    em widget.py, ver lembretes_checar_e_notificar).
   - Web Push: notificação de verdade no celular (push.py), mesmo com o
     app fechado — dispara com antecedência configurável (padrão 1h antes,
     ver LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS em config.py), não na hora
     exata. Exige o celular ter aceitado notificações uma vez no /mobile.
+    Roda no app.py do servidor sempre ligado (ver iniciar_push_servidor),
+    não no widget.
   - Celular (banner): aparece no /mobile toda vez que abrir, futuros e
     vencidos juntos, até confirmar (ver db.listar_lembretes_pendentes) —
     complementa o push pra quando você tiver desativado notificação ou
@@ -306,16 +308,39 @@ def listar_lembretes_de_hoje() -> list[str]:
 
 def lembretes_checar_e_notificar() -> None:
     """Chamado periodicamente (thread de fundo em widget.py) — dispara um
-    toast do Windows pra cada lembrete vencido ainda não notificado, e um
-    Web Push pro celular pra cada lembrete que já entrou na janela de
-    antecedência (ver LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS)."""
-    agora = datetime.now()
-    agora_iso = agora.isoformat()
-
-    for lembrete in listar_lembretes_pendentes_desktop(agora_iso):
+    toast do Windows pra cada lembrete vencido ainda não notificado. O
+    push pro celular é do servidor (lembretes_checar_push)."""
+    for lembrete in listar_lembretes_pendentes_desktop(datetime.now().isoformat()):
         _notificar_desktop(lembrete["texto"])
         marcar_notificado_desktop(lembrete["id"])
 
+
+def iniciar_push_servidor() -> None:
+    """Sobe a thread que manda o Web Push dos lembretes, só na máquina com
+    SOFOS_SERVIDOR_ENVIA_PUSH=true (ver config.py) — chamado pelo app.py."""
+    import threading
+    import time
+
+    from config import SERVIDOR_ENVIA_PUSH
+
+    if not SERVIDOR_ENVIA_PUSH:
+        return
+
+    def loop() -> None:
+        while True:
+            try:
+                lembretes_checar_push()
+            except Exception as exc:
+                print(f"[lembretes] erro ao checar push: {exc}")
+            time.sleep(60)
+
+    threading.Thread(target=loop, daemon=True, name="lembretes-push").start()
+
+
+def lembretes_checar_push() -> None:
+    """Manda um Web Push pro celular pra cada lembrete que já entrou na
+    janela de antecedência (ver LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS)."""
+    agora = datetime.now()
     for lembrete in listar_lembretes_pendentes_push():
         quando = datetime.fromisoformat(lembrete["quando"])
         gatilho = quando - timedelta(minutes=LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS)

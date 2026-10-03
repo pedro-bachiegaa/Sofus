@@ -206,7 +206,7 @@ async function verificarEstadoNotificacoes() {
   }
 
   try {
-    const registration = await navigator.serviceWorker.register("/static/mobile/sw.js");
+    const registration = await navigator.serviceWorker.register("/sw.js");
     const subscription = await registration.pushManager.getSubscription();
     pushEnableButton.hidden = false;
     pushStatus.hidden = true;
@@ -229,7 +229,10 @@ async function ativarNotificacoes() {
       return;
     }
 
-    const registration = await navigator.serviceWorker.register("/static/mobile/sw.js");
+    // /sw.js (rota na raiz, ver app.py) e não /static/mobile/sw.js: com o
+    // escopo /static/mobile/ ele nunca controla /mobile, e o `ready` abaixo
+    // ficava pendurado pra sempre (botão apagado, sem erro nenhum).
+    const registration = await navigator.serviceWorker.register("/sw.js");
     await navigator.serviceWorker.ready;
 
     const keyResponse = await fetch("/api/push/vapid-public-key", { headers: authHeaders() });
@@ -243,7 +246,7 @@ async function ativarNotificacoes() {
     });
 
     const subJson = subscription.toJSON();
-    await fetch("/api/push/subscribe", {
+    const subscribeResponse = await fetch("/api/push/subscribe", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -251,6 +254,7 @@ async function ativarNotificacoes() {
         keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
       }),
     });
+    if (!subscribeResponse.ok) throw new Error("servidor recusou a inscrição");
 
     pushCard.hidden = true;
   } catch {

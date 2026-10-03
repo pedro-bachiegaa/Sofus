@@ -46,6 +46,7 @@ from webcam import (
 )
 
 import cartas
+import lembretes
 import voz  # importado aqui (nível de módulo, na inicialização do servidor,
             # não dentro da requisição) — testado ao vivo que importar
             # lazy dentro de /api/transcrever disparava um bloqueio de
@@ -77,6 +78,9 @@ init_eventos_alarme_db()
 # e segurando a porta COM, esta thread fica só tentando reconectar sem
 # travar o servidor — a porta serial é exclusiva de quem abrir primeiro.
 arduino.iniciar()
+# Só sobe na máquina com SOFOS_SERVIDOR_ENVIA_PUSH=true (o servidor sempre
+# ligado) — ver lembretes.iniciar_push_servidor.
+lembretes.iniciar_push_servidor()
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 

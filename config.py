@@ -107,6 +107,13 @@ VAPID_CLAIMS_EMAIL = os.getenv("VAPID_CLAIMS_EMAIL", "")
 # batendo exatamente no horário do lembrete).
 LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS = int(os.getenv("SOFOS_LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS", "60"))
 
+# Quem manda o Web Push dos lembretes é o app.py da máquina que tiver isto
+# = true (variável de ambiente do Windows via setx, NÃO no .env — o .env é
+# sincronizado entre as máquinas e duas ligadas mandariam push em dobro).
+# Fica no servidor sempre ligado (notebook), não no widget: com o PC
+# desligado/widget fechado o lembrete não chegava no celular.
+SERVIDOR_ENVIA_PUSH = os.getenv("SOFOS_SERVIDOR_ENVIA_PUSH", "false").lower() == "true"
+
 # Integração com o Nexo (app de finanças pessoais, financas.py) — conta
 # Google usada pra logar lá, usada só pra achar o UID no Firestore via
 # Firebase Admin (a chave de serviço em si fica em secrets/, fora do git).
