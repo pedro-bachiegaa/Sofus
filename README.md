@@ -166,6 +166,54 @@ Depois disso, suba o servidor (`INICIAR_SERVIDOR.bat` ou o widget abrindo
 pra você) e acesse `https://<seu-hostname>:8000/mobile` pelo navegador do
 celular.
 
+### Servidor numa segunda máquina (opcional)
+
+Dá pra rodar `app.py` numa máquina separada da que roda `widget.py` — por
+exemplo um notebook sempre ligado, pra não depender do PC principal estar
+de pé pra acessar o `/mobile`. `widget.py` continua rodando no PC
+principal (voz, lembretes, e qualquer hardware físico — webcam do quarto,
+Arduino — que só existe nessa máquina).
+
+1. **Código fora do OneDrive no servidor.** Com o Files On-Demand, arquivo
+   novo chega como "só na nuvem" e o servidor rodando em segundo plano não
+   consegue lê-lo (`OSError: [Errno 22] Invalid argument`), nem com a pasta
+   marcada pra manter no dispositivo. O servidor roda de uma pasta comum
+   (ex: `C:\SofosData\app`), atualizada a partir do PC principal com
+   `robocopy . \\<servidor>\SofosData\app /MIR /XD venv .git __pycache__ /XF "sofos.db*"`.
+   O venv também é próprio (`C:\SofosVenv`) — venv não é portátil.
+2. **Banco compartilhado via SMB.** `sofos.db` mora no servidor (ex:
+   `C:\SofosData\sofos.db`, compartilhado como `SofosData`) e o PC
+   principal aponta `SOFOS_DB_PATH` pro caminho de rede. Funciona porque o
+   banco roda em `journal_mode=delete` (não WAL), o modo que lida bem com
+   locking sobre SMB — **não mude o journal_mode sem entender isso**.
+   Nunca deixe o banco dentro do OneDrive com duas máquinas usando:
+   ele não respeita lock e corrompe/duplica o arquivo. No PC principal,
+   salve a senha do servidor (`cmdkey /add:<servidor> /user:<usuário>
+   /pass:...`) pra pasta voltar sozinha depois de reiniciar.
+3. **Variáveis por máquina vão em `setx`, não no `.env`** — o `.env` é
+   compartilhado pelo OneDrive. `SOFOS_DB_PATH` nas duas; no servidor
+   (que não tem a webcam do quarto) também `SOFOS_WEBCAM_REMOTO_URL`/
+   `SOFOS_WEBCAM_PROXY_TOKEN` (ver `.env.example`) — sem elas um notebook
+   abriria a própria câmera em vez da do quarto. Processo aberto antes do
+   `setx` não enxerga a variável e cai silenciosamente num `sofos.db`
+   local vazio.
+4. **Início automático:** `autostart\instalar_autostart.ps1 -Notebook`
+   (PowerShell como Administrador) no servidor — sobe na inicialização
+   mesmo sem login, reinicia se cair e desliga o sono na tomada. No PC
+   principal, `autostart\instalar_autostart.ps1` (sem `-Notebook`) sobe o
+   `app.py` local ao fazer logon, que serve a câmera pro servidor. Log em
+   `%LOCALAPPDATA%\Sofos\servidor.log`.
+5. **iPhone sem DNS do Tailscale** (ex: bloqueado pelo Tempo de Uso): o
+   certificado do `tailscale cert` só vale pelo nome. Gere um que vale
+   também pelo IP com `python autostart\gerar_certificado_local.py
+   <maquina> <ip-tailscale>` (cria a "Sofos CA" em
+   `%LOCALAPPDATA%\Sofos\ca`, fora do OneDrive), instale `Sofos-CA.crt`
+   no iPhone e ative em Ajustes → Geral → Sobre → Ajustes de Confiança de
+   Certificado. Aí o celular usa `https://<ip-tailscale>:8000/mobile`.
+
+Os streams MJPEG de dominó/leitor de cartas continuam só locais (usados só
+pela UI do próprio widget, nunca pelo celular).
+
 ## Integrações opcionais
 
 Nenhuma é necessária pro Sofos funcionar — cada uma só liga se você

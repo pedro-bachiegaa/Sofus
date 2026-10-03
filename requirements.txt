@@ -9,6 +9,9 @@ python-multipart          # upload de áudio no /api/transcrever (voz no celular
 # ── IA local ──────────────────────────────────────────────
 ollama                  # cliente oficial do Ollama
 
+# ── Base de conhecimento ───────────────────────────────────
+lxml                    # parseia o HTML da Wikipédia ao estudar um assunto (knowledge.py)
+
 # ── Voz — entrada (STT) ───────────────────────────────────
 faster-whisper          # transcrição de voz local (voz.py)
 sounddevice             # captura do microfone (voz.py)

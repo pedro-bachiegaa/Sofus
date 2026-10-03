@@ -38,6 +38,7 @@ from pathlib import Path
 import cv2
 import mediapipe as mp
 import numpy as np
+import requests
 from dotenv import load_dotenv
 from fastapi import Request
 from mediapipe.tasks import python as mp_python
@@ -79,6 +80,17 @@ WEBCAM_MAOS_MAX = int(os.getenv("SOFOS_WEBCAM_MAOS_MAX", "2"))
 WEBCAM_MAOS_CONFIANCA_DETECCAO = float(os.getenv("SOFOS_WEBCAM_MAOS_CONFIANCA_DETECCAO", "0.6"))
 WEBCAM_MAOS_CONFIANCA_RASTREIO = float(os.getenv("SOFOS_WEBCAM_MAOS_CONFIANCA_RASTREIO", "0.5"))
 WEBCAM_MAOS_MODELO = Path(__file__).resolve().parent / "static" / "hud" / "vendor" / "hand_landmarker.task"
+
+# Proxy de câmera entre máquinas (servidor rodando num notebook separado do
+# PC com a webcam do quarto) — ver matematica.py e app.py:/api/webcam/frame.
+# Vazio por padrão (webcam local de verdade, comportamento de sempre). Só
+# setado no .env da máquina SEM a câmera física: em vez de abrir um
+# dispositivo local (que, num notebook, abriria a webcam ERRADA — a
+# própria dele, não a do quarto — já que WEBCAM_INDICE não distingue
+# "sem câmera" de "câmera no índice 0"), busca o frame já pronto na
+# máquina que tem a câmera via HTTP, pelo mesmo endpoint que o celular usa.
+SOFOS_WEBCAM_REMOTO_URL = os.getenv("SOFOS_WEBCAM_REMOTO_URL", "").rstrip("/")
+SOFOS_WEBCAM_PROXY_TOKEN = os.getenv("SOFOS_WEBCAM_PROXY_TOKEN", "")
 
 _BOUNDARY = "sofosframe"
 
@@ -445,6 +457,25 @@ def gravar_clipe(duracao_segundos: float, destino: Path) -> bool:
     return True
 
 
+# ── Proxy pra máquina com a câmera (servidor rodando num notebook
+# separado, ver SOFOS_WEBCAM_REMOTO_URL acima) ─────────────────────────
+def _buscar_frame_remoto() -> bytes | None:
+    """Pede o frame já pronto pro /api/webcam/frame da máquina que tem a
+    câmera de verdade — mesmo endpoint que o celular usa, autenticado
+    pelo token de sessão (auth.py) em vez do cookie de navegador. None em
+    qualquer falha de rede/HTTP, nunca lança."""
+    try:
+        resp = requests.get(
+            f"{SOFOS_WEBCAM_REMOTO_URL}/api/webcam/frame",
+            headers={"Authorization": f"Bearer {SOFOS_WEBCAM_PROXY_TOKEN}"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+    except requests.RequestException:
+        return None
+    return resp.content
+
+
 # ── Captura de foto única (leitura de problema de matemática, ver
 # matematica.py) ───────────────────────────────────────────────────────
 # Mesma exclusividade de dispositivo de abrir_webcam() — se algo mais já
@@ -453,6 +484,13 @@ def capturar_foto() -> np.ndarray | None:
     """Um frame só da webcam do quarto, ou None se a câmera não abriu ou
     não saiu nenhum frame de verdade — nunca lança, quem chama decide o
     que fazer com a falha."""
+    if SOFOS_WEBCAM_REMOTO_URL:
+        jpeg = _buscar_frame_remoto()
+        if jpeg is None:
+            return None
+        frame = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+        return frame if frame is not None else None
+
     try:
         captura = abrir_webcam()
     except WebcamIndisponivelError:
@@ -476,6 +514,9 @@ def capturar_foto() -> np.ndarray | None:
 def capturar_frame_jpeg() -> bytes | None:
     """Como capturar_foto(), mas já como JPEG codificado. None se a
     câmera não abriu ou não saiu frame nenhum."""
+    if SOFOS_WEBCAM_REMOTO_URL:
+        return _buscar_frame_remoto()
+
     frame = capturar_foto()
     if frame is None:
         return None

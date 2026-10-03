@@ -1,0 +1,50 @@
+﻿# Registra a tarefa agendada "SofosServidor", que roda servidor_loop.ps1.
+#
+#   Notebook (PowerShell como Administrador):
+#       .\autostart\instalar_autostart.ps1 -Notebook
+#     Sobe na inicialização do Windows, mesmo sem ninguém logado (pede a
+#     senha da conta numa janela, pra tarefa poder rodar sem login), e
+#     impede o notebook de dormir na tomada / com a tampa fechada.
+#
+#   PC principal (PowerShell comum):
+#       .\autostart\instalar_autostart.ps1
+#     Sobe ao fazer logon (sessão interativa — a webcam precisa disso).
+
+param([switch]$Notebook)
+
+$ErrorActionPreference = 'Stop'
+$loop = Join-Path $PSScriptRoot 'servidor_loop.ps1'
+$acao = New-ScheduledTaskAction -Execute 'powershell.exe' `
+    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$loop`""
+$config = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+    -MultipleInstances IgnoreNew
+$usuario = "$env:USERDOMAIN\$env:USERNAME"
+
+if ($Notebook) {
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+             ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $admin) { throw 'No notebook, rode este script num PowerShell como Administrador.' }
+
+    # Servidor não pode dormir. Só na tomada (AC): na bateria continua
+    # economizando normal.
+    powercfg /change standby-timeout-ac 0
+    powercfg /change hibernate-timeout-ac 0
+    powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+    powercfg /setactive SCHEME_CURRENT
+
+    $cred = Get-Credential -UserName $usuario -Message 'Senha desta conta do Windows (pra tarefa rodar sem login)'
+    if (-not $cred) { throw 'Cancelado.' }
+    Register-ScheduledTask -TaskName 'SofosServidor' -Action $acao -Settings $config `
+        -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+        -User $usuario -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Force | Out-Null
+} else {
+    $principal = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName 'SofosServidor' -Action $acao -Settings $config `
+        -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $usuario) `
+        -Principal $principal -Force | Out-Null
+}
+
+Start-ScheduledTask -TaskName 'SofosServidor'
+Write-Host "Tarefa SofosServidor registrada e iniciada. Log: $env:LOCALAPPDATA\Sofos\servidor.log"
