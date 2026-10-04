@@ -53,6 +53,7 @@ import agente
 import context_manager
 import groq_client
 import mascote
+import palavra_ativacao
 import permissions
 import personality
 import preferencias_interface
@@ -198,18 +199,8 @@ VOZ_GRACE_SEGUNDOS = float(os.getenv("SOFOS_VOZ_GRACE_SEGUNDOS", "8"))
 # POST_SPEECH_MUTE_MS já usado no HUD do navegador, static/main.js).
 VOZ_POS_FALA_MUDO_SEGUNDOS = float(os.getenv("SOFOS_VOZ_POS_FALA_MUDO_SEGUNDOS", "0.8"))
 
-# "sofos"/"sofus", mas também variações que o Whisper pode transcrever
-# (acento, "s" final comido) — s final opcional e vogal acentuada também
-# aceita. NÃO inclui "á" de propósito (colidiria com "sofá"/"sofás", muito
-# mais comum) nem outras vogais (colidiriam com "sofisticado", "sofrer"
-# etc — testado: \b já impede esses dois porque o resto da palavra
-# continua colado, sem fronteira, mas evitar palavras reais de propósito
-# ainda assim). "sofr[oóôu]s" — visto ao vivo o Whisper transcrevendo
-# "Sofos"/"Sofus" como "Sofros" (r extra) e essa tentativa não sendo
-# reconhecida — "s" final exigido nessa variante de propósito, pra não
-# colidir com "sofro"/"sofre" (verbo sofrer de verdade, sem "s" final na
-# 1ª/3ª pessoa; testado "sofres" também não bate por causa da vogal).
-_PADRAO_PALAVRA_ATIVACAO = re.compile(r"\b(?:sof[oóôu]s?|sofr[oóôu]s)\b", re.IGNORECASE)
+# A palavra de ativação ("Sofos") é reconhecida pelo som, não pela grafia
+# — "Sophos", "Sofus", "Zofos", "só fos"... ver palavra_ativacao.py.
 
 # ── Servidor remoto (acesso do celular via Tailscale) ───────
 # Não é ferramenta do llm_client.py de propósito: se você já está
@@ -1704,13 +1695,19 @@ class JanelaFlutuante:
                             continue  # nada dito, ou mutou/começou a falar durante a gravação
 
                         agora = time.monotonic()
-                        m = _PADRAO_PALAVRA_ATIVACAO.search(texto)
-                        if m:
-                            resto = (texto[: m.start()] + " " + texto[m.end() :]).strip(" ,.")
+                        trecho = palavra_ativacao.achar(texto)
+                        if trecho:
+                            inicio, fim = trecho
+                            resto = (texto[:inicio] + " " + texto[fim:]).strip(" ,.")
                         elif agora < grace_ate:
                             resto = texto.strip()
                         else:
-                            continue  # ninguém disse "Sofos" — não era pra gente
+                            # Ninguém disse "Sofos" — não era pra gente. Fica no
+                            # console (só nele) pra dar pra ver como o Whisper
+                            # escreveu um chamado que não foi reconhecido e
+                            # ensinar a grafia nova em palavra_ativacao.py.
+                            self._print_console(f"  (ouvido, sem chamar o Sofos: {texto.strip()})")
+                            continue
 
                         grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
                         if not resto:
