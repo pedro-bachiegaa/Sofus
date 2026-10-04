@@ -1,0 +1,21 @@
+{
+  "largura": 244,
+  "altura": 282,
+  "corpo": "corpo.png",
+  "enfeites": [
+    {
+      "arquivo": "deco_0.png",
+      "x": 177,
+      "y": 3,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    },
+    {
+      "arquivo": "deco_1.png",
+      "x": 193,
+      "y": 27,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    }
+  ]
+}

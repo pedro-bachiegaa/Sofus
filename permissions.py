@@ -223,5 +223,19 @@ def executar(acao: str, detalhe: str, callback: Callable[[], str]) -> str:
         return callback()
     if decisao == Decisao.PRECISA_CONFIRMACAO:
         raise PrecisaConfirmacao(pedir_confirmacao(acao, detalhe, callback))
+    for observador in _observadores_bloqueio:
+        try:
+            observador(acao)
+        except Exception as exc:
+            print(f"[permissions] observador falhou: {exc}")
     descricao = REGISTRO[acao].descricao
     return f"Essa ação está bloqueada ({descricao.lower()}). Peça pra eu liberar antes, se quiser tentar de novo."
+
+
+_observadores_bloqueio = []
+
+
+def ao_bloquear(callback) -> None:
+    """callback(acao) quando uma ação é negada — o widget usa pra mostrar
+    no mascote. Só observa: a decisão continua sendo só daqui."""
+    _observadores_bloqueio.append(callback)

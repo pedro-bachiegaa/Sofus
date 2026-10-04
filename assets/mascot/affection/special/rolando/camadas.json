@@ -1,0 +1,49 @@
+{
+  "largura": 333,
+  "altura": 236,
+  "corpo": "corpo.png",
+  "enfeites": [
+    {
+      "arquivo": "deco_0.png",
+      "x": 237,
+      "y": 3,
+      "tipo": "vermelho",
+      "animacao": "flutuar"
+    },
+    {
+      "arquivo": "deco_1.png",
+      "x": 275,
+      "y": 35,
+      "tipo": "vermelho",
+      "animacao": "flutuar"
+    },
+    {
+      "arquivo": "deco_2.png",
+      "x": 14,
+      "y": 130,
+      "tipo": "escuro",
+      "animacao": "tremer"
+    },
+    {
+      "arquivo": "deco_3.png",
+      "x": 45,
+      "y": 70,
+      "tipo": "escuro",
+      "animacao": "tremer"
+    },
+    {
+      "arquivo": "deco_4.png",
+      "x": 3,
+      "y": 145,
+      "tipo": "escuro",
+      "animacao": "tremer"
+    },
+    {
+      "arquivo": "deco_5.png",
+      "x": 43,
+      "y": 60,
+      "tipo": "escuro",
+      "animacao": "tremer"
+    }
+  ]
+}

@@ -98,5 +98,37 @@ class GerenciadorEstadoTests(unittest.TestCase):
         self.assertIn(g.atual, estados)
 
 
+class MomentosDoMascoteTests(unittest.TestCase):
+    """Livro, celular, alerta, não entendi, brava, animada."""
+
+    def test_pronto_nao_apaga_reacao_momentanea(self):
+        for reacao in (Estado.ALERT, Estado.MOBILE, Estado.CONFUSED, Estado.BLOCKED, Estado.EXCITED):
+            with self.subTest(reacao=reacao):
+                self.assertIs(estado_do_status("Pronto.", reacao), reacao)
+
+    def test_estudo_termina_em_sucesso(self):
+        self.assertIs(estado_do_status("Pronto.", Estado.STUDYING), Estado.SUCCESS)
+
+    def test_reacao_momentanea_volta_sozinha_pro_normal(self):
+        g = GerenciadorEstado()
+        g._duracoes[Estado.EXCITED] = (0.3, Estado.IDLE)
+        g.definir(Estado.EXCITED)
+        fim = time.monotonic() + 3
+        while time.monotonic() < fim and g.atual is not Estado.IDLE:
+            time.sleep(0.05)
+        self.assertIs(g.atual, Estado.IDLE)
+
+    def test_reacao_de_fora_nao_atropela_o_sofos_ocupado(self):
+        g = GerenciadorEstado()
+        for ocupado in (Estado.THINKING, Estado.WORKING, Estado.LISTENING, Estado.SPEAKING, Estado.WAITING):
+            with self.subTest(ocupado=ocupado):
+                g.definir(ocupado)
+                g.definir_se_livre(Estado.ALERT)
+                self.assertIs(g.atual, ocupado)
+        g.definir(Estado.IDLE)
+        g.definir_se_livre(Estado.MOBILE)
+        self.assertIs(g.atual, Estado.MOBILE)
+
+
 if __name__ == "__main__":
     unittest.main()

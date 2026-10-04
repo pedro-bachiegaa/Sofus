@@ -23,6 +23,7 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import math
+import random
 import threading
 import time
 from pathlib import Path
@@ -34,6 +35,7 @@ import win32gui
 from PIL import Image, ImageDraw, ImageOps
 from scipy.ndimage import find_objects, label as ndimage_label
 
+import carinho
 import preferencias_interface
 
 PASTA_SPRITES = Path(__file__).resolve().parent / "assets" / "mascot"
@@ -47,6 +49,12 @@ _WM_OCULTAR = win32con.WM_APP + 2
 _WM_TOPO = win32con.WM_APP + 3
 _ID_TIMER = 1
 _DISTANCIA_ARRASTO = 4  # px antes de um clique virar arrasto
+
+# Carinho (carinho.py) só aparece com o agente nesses estados — qualquer
+# outro (pensando, trabalhando, esperando, sucesso, erro, ouvindo,
+# falando...) é importante e tem prioridade.
+ESTADOS_QUE_ACEITAM_CARINHO = {"idle", "sleeping"}
+TROCA_DE_POSE = 7.0  # s parada no mesmo nível de carinho antes de sortear outra pose
 
 (_MENU_ABRIR, _MENU_OCULTAR, _MENU_TOPO, _MENU_CONFIG, _MENU_FECHAR) = range(1, 6)
 
@@ -234,6 +242,8 @@ def _animar_enfeite(img, animacao, quadros, t, t_estado, fase, lado):
         return _com_alpha(img, 1 - p), -0.08 * lado * p, -0.03 * lado * p
     if animacao == "gotas":                       # suor de nervoso
         return img, 0, -2.5 * abs(math.sin(tau * (t / 0.35 + fase)))
+    if animacao == "tremer":                      # risquinhos de balanço (carinho)
+        return _com_alpha(img, 0.6 + 0.4 * abs(math.sin(tau * (t / 0.5 + fase)))), 1.6 * math.sin(tau * (t / 0.22 + fase)), 0
     if animacao == "riscos":                      # riscos de velocidade correndo
         p = (t / 0.3 + fase) % 1
         return _com_alpha(img, 0.45 + 0.55 * math.sin(math.pi * p)), -0.05 * lado * p, 0
@@ -256,6 +266,17 @@ def _com_alpha(img: Image.Image, fator: float) -> Image.Image:
         return img
     r, g, b, a = img.split()
     return Image.merge("RGBA", (r, g, b, a.point(lambda v: round(v * fator))))
+
+
+def _carregar_carinho(lado: int) -> dict[str, list[tuple[str, "_Camadas"]]]:
+    """Poses das reações a carinho: assets/mascot/affection/<nível>/<pose>/
+    (gerar_mascote.gerar_carinho) -> {"level_1": [(nome, camadas), ...]}."""
+    poses = {}
+    for nivel in sorted(p for p in (PASTA_SPRITES / "affection").glob("*") if p.is_dir()):
+        lista = [(p.name, _Camadas(p, lado)) for p in sorted(nivel.iterdir()) if (p / "camadas.json").exists()]
+        if lista:
+            poses[nivel.name] = lista
+    return poses
 
 
 def _carregar_sprites(lado: int) -> dict:
@@ -311,6 +332,42 @@ def _transformacao(estado: str, t: float, t_estado: float) -> tuple[float, float
         fase = t_estado % 2.5                               # tremidinha de vez em quando
         if fase < 0.5:
             dx = 3 * math.sin(tau * fase / 0.12) * (1 - fase / 0.5)
+    elif estado == "studying":
+        ang = 1.5 * math.sin(tau * t / 3.0)                 # lendo, cabeça indo e vindo
+        sy = 1 + 0.012 * math.sin(tau * t / 3.0)
+    elif estado == "morning":
+        sy = 1 + 0.02 * math.sin(tau * t / 3.5)             # café, bem calma
+    elif estado == "mobile":
+        dy = -1.5 * abs(math.sin(tau * t / 1.2))            # mexendo no tablet
+    elif estado == "confused":
+        ang = 4 * math.sin(tau * t / 2.4)                   # inclinando a cabeça, sem entender
+    elif estado == "alert":
+        fase = t_estado % 1.4                               # pulinhos chamando atenção
+        if fase < 0.35:
+            dy = -10 * math.sin(math.pi * fase / 0.35)
+    elif estado == "blocked":
+        fase = t_estado % 2.0                               # bufando
+        if fase < 0.4:
+            dx = 2.5 * math.sin(tau * fase / 0.1) * (1 - fase / 0.4)
+    elif estado == "excited":
+        dy = -6 * abs(math.sin(tau * t / 0.5))              # pulando de animação
+        ang = 3 * math.sin(tau * t / 1.0)
+    elif estado.startswith("carinho_"):                     # reações a carinho (carinho.py)
+        nivel = estado[len("carinho_"):]
+        if nivel == "level_1":
+            ang = 2 * math.sin(tau * t / 2.2)                # inclinando, curtindo
+        elif nivel == "level_2":
+            dy = -2.5 * abs(math.sin(tau * t / 0.9))         # contente, pulinhos
+            ang = 2 * math.sin(tau * t / 1.8)
+        elif nivel == "level_3":
+            dy = -2 * abs(math.sin(tau * t / 0.7))           # balançando o corpo
+            ang = 4 * math.sin(tau * t / 1.4)
+        else:                                                # especial: festa
+            dy = -6 * abs(math.sin(tau * t / 0.6))
+            ang = 3 * math.sin(tau * t / 0.6)
+        if t_estado < 0.25:                                  # respiro ao trocar de pose
+            s = 0.93 + 0.07 * t_estado / 0.25
+            sx, sy = sx * s, sy * s
     elif estado == "dragging":
         dy = -5 * abs(math.sin(tau * t / 0.3))              # correndo: quica rápido
         ang = -3                                            # inclinada pra frente (arte olha pra direita)
@@ -319,12 +376,22 @@ def _transformacao(estado: str, t: float, t_estado: float) -> tuple[float, float
 
 
 class Mascote:
-    def __init__(self, ao_abrir, ao_configurar, ao_fechar):
+    def __init__(self, ao_abrir, ao_configurar, ao_fechar, ao_receber_carinho=None):
         """Callbacks rodam numa thread nova (nunca no loop do mascote,
-        que travaria a animação/o arrasto enquanto eles rodam)."""
+        que travaria a animação/o arrasto enquanto eles rodam).
+        `ao_receber_carinho`: chamado quando ela recebe carinho dormindo —
+        o widget usa pra acordar o estado do agente."""
         self._ao_abrir = ao_abrir
         self._ao_configurar = ao_configurar
         self._ao_fechar = ao_fechar
+        self._ao_receber_carinho = ao_receber_carinho
+        # Carinho (carinho.py): camada de "humor" da interface, como o
+        # arrasto — não é estado do agente e nunca passa por cima de um
+        # estado importante (ver _estado_visual).
+        self._carinho = carinho.Carinho()
+        self._reacao = None
+        self._pose = None
+        self._pose_desde = 0.0
         self._hwnd = None
         self._pronto = threading.Event()
         self._estado = "idle"
@@ -384,6 +451,7 @@ class Mascote:
         escala = _escala_dpi()
         lado = round(TAMANHO_BASE * escala)
         self._sprites = _carregar_sprites(lado)
+        self._poses_carinho = _carregar_carinho(lado)
         self._w = round(lado * (1 + 2 * FOLGA))
         self._h = self._w + round(lado * 0.15)  # + espaço pros enfeites que sobem (zZz, coração)
         self._inicio = time.monotonic()
@@ -452,12 +520,45 @@ class Mascote:
         _gdi32.DeleteDC(self._dc_mem)
         _user32.ReleaseDC(None, self._dc_tela)
 
+    def _estado_visual(self, agora: float):
+        """(nome do visual, fonte do sprite, desde quando) — a única regra
+        de prioridade do que aparece:
+
+            arrasto  >  estado importante do agente  >  carinho  >  estado
+
+        Carinho só aparece com o agente parado ou dormindo. Se o Sofos
+        começa a pensar/trabalhar/falar no meio de um carinho, a reação é
+        interrompida (e zerada — não volta direto pro especial depois)."""
+        reacao = self._carinho.atualizar(agora)
+        if self._arrastando_desde is not None and "dragging" in self._sprites:
+            return "dragging", self._sprites["dragging"], self._arrastando_desde
+        if self._estado not in ESTADOS_QUE_ACEITAM_CARINHO:
+            if reacao:
+                self._carinho.zerar()
+                self._reacao = None
+            return self._estado, self._sprites.get(self._estado) or self._sprites["idle"], self._estado_desde
+        if reacao and reacao in self._poses_carinho:
+            self._escolher_pose(reacao, agora)
+            return f"carinho_{reacao}", self._pose[1], self._pose_desde
+        self._reacao = None
+        return self._estado, self._sprites.get(self._estado) or self._sprites["idle"], self._estado_desde
+
+    def _escolher_pose(self, reacao: str, agora: float) -> None:
+        """Pose sorteada entre as do nível, nunca a mesma de antes. Troca
+        ao mudar de nível e, parada no mesmo nível, de tempos em tempos
+        (o especial fica do começo ao fim)."""
+        if reacao == self._reacao and (reacao == "special" or agora - self._pose_desde < TROCA_DE_POSE):
+            return
+        opcoes = self._poses_carinho[reacao]
+        if self._pose is not None and len(opcoes) > 1:
+            opcoes = [p for p in opcoes if p[0] != self._pose[0]]
+        self._pose = random.choice(opcoes)
+        self._pose_desde = agora
+        self._reacao = reacao
+
     def _desenhar(self) -> None:
         agora = time.monotonic()
-        estado, desde = self._estado, self._estado_desde
-        if self._arrastando_desde is not None and "dragging" in self._sprites:
-            estado, desde = "dragging", self._arrastando_desde
-        fonte = self._sprites.get(estado) or self._sprites["idle"]
+        estado, fonte, desde = self._estado_visual(agora)
         t = agora - self._inicio
         t_estado = agora - desde
         if isinstance(fonte, _Camadas):
@@ -554,6 +655,16 @@ class Mascote:
                     # perseguição — pro UpdateLayeredWindow.
                     self._x, self._y = jx + cx - ox, jy + cy - oy
                     self._desenhar()
+                return 0
+            if msg == win32con.WM_MOUSEMOVE and not (wparam & win32con.MK_LBUTTON):
+                # Cursor passando em cima da capivara SEM botão apertado e
+                # fora de arrasto — o único movimento que conta como
+                # carinho (o Windows só manda isto com o cursor num pixel
+                # dela; o transparente deixa o mouse passar direto).
+                cx, cy = win32api.GetCursorPos()
+                afagou = self._carinho.movimento(cx, cy)
+                if afagou and self._estado == "sleeping" and self._ao_receber_carinho:
+                    self._chamar(self._ao_receber_carinho)
                 return 0
             if msg == win32con.WM_LBUTTONUP and self._arrasto:
                 moveu = self._arrasto[4]

@@ -312,13 +312,16 @@ def listar_lembretes_de_hoje() -> list[str]:
     return itens
 
 
-def lembretes_checar_e_notificar() -> None:
+def lembretes_checar_e_notificar() -> int:
     """Chamado periodicamente (thread de fundo em widget.py) — dispara um
-    toast do Windows pra cada lembrete vencido ainda não notificado. O
-    push pro celular é do servidor (lembretes_checar_push)."""
-    for lembrete in listar_lembretes_pendentes_desktop(datetime.now().isoformat()):
+    toast do Windows pra cada lembrete vencido ainda não notificado e
+    devolve quantos foram (o widget mostra o mascote em alerta). O push
+    pro celular é do servidor (lembretes_checar_push)."""
+    vencidos = listar_lembretes_pendentes_desktop(datetime.now().isoformat())
+    for lembrete in vencidos:
         _notificar_desktop(lembrete["texto"])
         marcar_notificado_desktop(lembrete["id"])
+    return len(vencidos)
 
 
 def lembretes_checar_push() -> None:

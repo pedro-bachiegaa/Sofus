@@ -327,6 +327,16 @@ def _atualizar_contexto_apos_execucao(nome: str, args: dict, resultado: str) -> 
         print(f"[CONTEXT] falha ao atualizar contexto pra {nome}: {exc}")
 
 
+_observadores = []
+
+
+def ao_executar(callback) -> None:
+    """callback(nome) antes de cada ferramenta rodar — o widget usa pra
+    mostrar o que o Sofos está fazendo (ex: estudando, no mascote). Só
+    observa: não muda nem bloqueia nada."""
+    _observadores.append(callback)
+
+
 def executar_ferramenta(nome: str, args: dict) -> str:
     """Ponto único de dispatch pras ferramentas de tool-calling —
     widget.py e llm_client.py chamam isso em vez de manter cada um seu
@@ -339,6 +349,11 @@ def executar_ferramenta(nome: str, args: dict) -> str:
     tool = REGISTRO.get(nome)
     if tool is None:
         return f"Ferramenta desconhecida: {nome}"
+    for callback in _observadores:
+        try:
+            callback(nome)
+        except Exception as exc:
+            print(f"[tools] observador falhou: {exc}")
 
     erro_schema = _validar_schema(tool.schema, args)
     if erro_schema:

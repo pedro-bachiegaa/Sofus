@@ -1,0 +1,35 @@
+{
+  "largura": 260,
+  "altura": 273,
+  "corpo": "corpo.png",
+  "enfeites": [
+    {
+      "arquivo": "deco_0.png",
+      "x": 17,
+      "y": 92,
+      "tipo": "escuro",
+      "animacao": "tremer"
+    },
+    {
+      "arquivo": "deco_1.png",
+      "x": 3,
+      "y": 101,
+      "tipo": "escuro",
+      "animacao": "tremer"
+    },
+    {
+      "arquivo": "deco_2.png",
+      "x": 214,
+      "y": 3,
+      "tipo": "escuro",
+      "animacao": "tremer"
+    },
+    {
+      "arquivo": "deco_3.png",
+      "x": 206,
+      "y": 13,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    }
+  ]
+}

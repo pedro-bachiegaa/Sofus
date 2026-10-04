@@ -707,6 +707,17 @@ except OSError:
 _PREFIXO_VOCE = re.compile(r"^Você(?:\s*\([^)]*\))?:\s*", re.IGNORECASE)
 _PREFIXO_SOFOS = re.compile(r"^Sofos(?:\s*\([^)]*\))?:\s*", re.IGNORECASE)
 
+# Momentos que só o mascote mostra (ver _ao_mudar_estado e assets/mascot/):
+# reações de poucos segundos que ficam na tela mesmo com o Sofos falando.
+_REACOES_QUE_GANHAM_DA_FALA = (Estado.ALERT, Estado.MOBILE, Estado.CONFUSED, Estado.BLOCKED, Estado.EXCITED)
+_FERRAMENTAS_DE_ESTUDO = {"learn_from_wikipedia", "learn_topic_deeply"}  # capivara do livro
+# Qualquer resposta do Sofos dizendo que não entendeu — frase pronta do
+# código ou do modelo — vira a capivara da interrogação.
+_NAO_ENTENDI = re.compile(r"\bn[ãa]o (?:entendi|compreendi|consegui entender)\b", re.IGNORECASE)
+# Resposta do spotify.py quando começa a tocar algo ("Tocando agora:" é a
+# pergunta "o que está tocando?", não conta).
+_SPOTIFY_COMECOU_A_TOCAR = re.compile(r"^Tocando (?!agora)")
+
 
 # ── Janela flutuante ──────────────────────────────────────
 
@@ -837,6 +848,7 @@ class JanelaFlutuante:
         # (_atualizar_status, fala), observado pela interface: o núcleo do
         # widget e o mascote (_ao_mudar_estado).
         self.estado = GerenciadorEstado()
+        self._falando_resumo_do_dia = False  # a fala do resumo do dia vira a capivara do café
         _marcar_boot("inicialização (banco, contexto, voz)")
 
         largura_tela = win32api.GetSystemMetrics(0)  # SM_CXSCREEN
@@ -865,10 +877,13 @@ class JanelaFlutuante:
             ao_abrir=self.restaurar,
             ao_configurar=self._abrir_configuracoes,
             ao_fechar=self.fechar,
+            ao_receber_carinho=self.estado.acordar,
         )
         self.mascote.iniciar()
         _marcar_boot("janela e mascote criados")
         self.estado.observar(self._ao_mudar_estado)
+        tools_registry.ao_executar(self._ao_executar_ferramenta)
+        permissions.ao_bloquear(self._ao_bloquear_acao)
         threading.Thread(target=self._esperar_pedido_de_mostrar, daemon=True).start()
         threading.Thread(target=self._observar_chat_mobile, daemon=True).start()
         threading.Thread(target=self._checar_lembretes, daemon=True).start()
@@ -894,10 +909,17 @@ class JanelaFlutuante:
             self._voz_muda_ate = time.monotonic() + VOZ_POS_FALA_MUDO_SEGUNDOS
         if falando:
             self._js("sofosStartAmp();")
-            self.estado.definir(Estado.SPEAKING)
+            if self._falando_resumo_do_dia:
+                self.estado.definir(Estado.MORNING)  # capivara do café
+            elif self.estado.atual not in _REACOES_QUE_GANHAM_DA_FALA:
+                # Reação momentânea (animada, brava, não entendi...) fica
+                # na tela os segundos dela mesmo com o Sofos falando — senão
+                # sumiria na hora: quase toda resposta é falada logo depois.
+                self.estado.definir(Estado.SPEAKING)
         else:
             self._js("sofosStopAmp();")
-            if self.estado.atual is Estado.SPEAKING:
+            self._falando_resumo_do_dia = False
+            if self.estado.atual in (Estado.SPEAKING, Estado.MORNING):
                 self.estado.definir(Estado.IDLE)
 
     # ── Interface observando o estado (estado_sofos.py) ─────
@@ -909,12 +931,21 @@ class JanelaFlutuante:
         self.mascote.definir_estado(estado.value)
         if estado is Estado.LISTENING:
             self._js_call("sofosSetState", "ouvindo")
-        elif estado is Estado.SPEAKING:
+        elif estado in (Estado.SPEAKING, Estado.MORNING):
             self._js_call("sofosSetState", "falando")
-        elif estado in (Estado.IDLE, Estado.SUCCESS, Estado.SLEEPING):
+        elif estado in (Estado.IDLE, Estado.SUCCESS, Estado.SLEEPING) or estado in _REACOES_QUE_GANHAM_DA_FALA:
             self._js_call("sofosSetState", "idle")
         else:
             self._js_call("sofosSetState", "processando", detalhe)
+
+    # ── Momentos que só o mascote mostra (livro, celular, alerta...) ──
+
+    def _ao_executar_ferramenta(self, nome: str):
+        if nome in _FERRAMENTAS_DE_ESTUDO:
+            self.estado.definir(Estado.STUDYING, "Estudando...")
+
+    def _ao_bloquear_acao(self, acao: str):
+        self.estado.definir(Estado.BLOCKED)
 
     # ── Minimizar pro mascote / voltar ──────────────────────
 
@@ -1016,6 +1047,12 @@ class JanelaFlutuante:
             if deve_dar_resumo_hoje():
                 resultado = montar_resumo_do_dia()
                 marcar_resumo_dado_hoje()
+                # Capivara do café enquanto fala o resumo (ver
+                # _callback_estado_fala); sem voz, aparece uns instantes.
+                if VOZ_ATIVADA:
+                    self._falando_resumo_do_dia = True
+                else:
+                    self.estado.definir_se_livre(Estado.MORNING)
             else:
                 resultado = personality.gerar_saudacao(primeira_interacao_dia=False)
             personality.registrar_interacao()
@@ -2916,6 +2953,8 @@ class JanelaFlutuante:
             resultado = resolver_pedido_spotify(texto)
             self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
             self._atualizar_status("Pronto.")
+            if _SPOTIFY_COMECOU_A_TOCAR.match(resultado):
+                self.estado.definir(Estado.EXCITED)  # capivara animada
             if VOZ_ATIVADA:
                 import voz
                 voz.falar(resultado)
@@ -3088,6 +3127,8 @@ class JanelaFlutuante:
                 continue
             novas = mensagens[vistas:]
             vistas = len(mensagens)
+            if novas:
+                self.estado.definir_se_livre(Estado.MOBILE)  # capivara do tablet
             for msg in novas:
                 if msg["role"] == "user":
                     self._mostrar("destaque", f"Você (mobile): {msg['content']}\n")
@@ -3105,7 +3146,8 @@ class JanelaFlutuante:
         while True:
             time.sleep(LEMBRETE_POLL_INTERVAL)
             try:
-                lembretes_checar_e_notificar()
+                if lembretes_checar_e_notificar():
+                    self.estado.definir_se_livre(Estado.ALERT)  # capivara do "!"
             except Exception as e:
                 self._print_console(f"[lembretes] erro ao checar: {e}")
 
@@ -3148,6 +3190,8 @@ class JanelaFlutuante:
             quem, corpo = bolha
             if corpo:
                 self._js_call("sofosAddMessage", quem, corpo)
+            if quem == "sofos" and _NAO_ENTENDI.search(corpo):
+                self.estado.definir(Estado.CONFUSED)  # capivara da interrogação
         self._talvez_anexar_mencao_pendencia(estilo, texto)
 
     def _talvez_anexar_mencao_pendencia(self, estilo: str, texto: str):

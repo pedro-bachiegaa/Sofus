@@ -29,9 +29,22 @@ class Estado(str, Enum):
     LONG = "long"            # processamento longo
     LISTENING = "listening"  # ouviu a palavra de ativação, gravando o pedido
     SPEAKING = "speaking"    # falando a resposta em voz alta
+    STUDYING = "studying"    # estudando um assunto (Wikipédia -> base de conhecimento)
+    MORNING = "morning"      # falando o resumo do dia (primeira abertura do dia)
+    MOBILE = "mobile"        # chegou conversa pelo celular
+    ALERT = "alert"          # venceu um lembrete
+    CONFUSED = "confused"    # não entendeu o pedido
+    BLOCKED = "blocked"      # Permission Manager bloqueou uma ação
+    EXCITED = "excited"      # começou a tocar música
 
 
-_OCUPADO = (Estado.THINKING, Estado.WORKING, Estado.LONG)
+_OCUPADO = (Estado.THINKING, Estado.WORKING, Estado.LONG, Estado.STUDYING)
+# Reações que duram uns segundos e voltam sozinhas pra idle — um "Pronto."
+# chegando logo depois (o fluxo normal de quase todo pedido) não as apaga.
+_MOMENTANEOS = (Estado.ALERT, Estado.MOBILE, Estado.CONFUSED, Estado.BLOCKED, Estado.EXCITED)
+# Estados em que dá pra mostrar uma reação que veio "de fora" (lembrete,
+# celular) sem atropelar algo que o Sofos está fazendo.
+_LIVRE = (Estado.IDLE, Estado.SLEEPING, Estado.SUCCESS) + _MOMENTANEOS
 
 
 def estado_do_status(texto: str, atual: Estado) -> Estado:
@@ -39,8 +52,8 @@ def estado_do_status(texto: str, atual: Estado) -> Estado:
     "Erro ao ...", "Pronto.") pro estado — as 144 chamadas de
     _atualizar_status continuam iguais, só ganham um significado."""
     if texto == "Pronto.":
-        if atual is Estado.ERROR:
-            return Estado.ERROR  # "Pronto." logo depois de um erro não apaga o erro
+        if atual is Estado.ERROR or atual in _MOMENTANEOS:
+            return atual  # "Pronto." logo depois não apaga o erro/a reação
         return Estado.SUCCESS if atual in _OCUPADO else Estado.IDLE
     if texto.startswith("🎤"):
         return Estado.LISTENING
@@ -72,6 +85,14 @@ class GerenciadorEstado:
             Estado.THINKING: (longo_apos_segundos, Estado.LONG),
             Estado.WORKING: (longo_apos_segundos, Estado.LONG),
             Estado.IDLE: (dormir_apos_segundos, Estado.SLEEPING),
+            Estado.ALERT: (8.0, Estado.IDLE),
+            Estado.MOBILE: (4.0, Estado.IDLE),
+            Estado.CONFUSED: (5.0, Estado.IDLE),
+            Estado.BLOCKED: (6.0, Estado.IDLE),
+            Estado.EXCITED: (5.0, Estado.IDLE),
+            # Termina quando a fala do resumo acaba (widget.py); isto é só
+            # a trava pra não ficar no café pra sempre (ex: sem voz).
+            Estado.MORNING: (60.0, Estado.IDLE),  # o resumo falado pode ser longo
         }
         threading.Thread(target=self._relogio, daemon=True, name="estado-relogio").start()
 
@@ -110,6 +131,16 @@ class GerenciadorEstado:
 
     def definir_por_status(self, texto: str) -> None:
         self.definir(estado_do_status(texto, self._estado), texto)
+
+    def definir_se_livre(self, estado: Estado, detalhe: str = "") -> None:
+        """Pra reações que vêm "de fora" do pedido atual (lembrete
+        vencendo, conversa chegando pelo celular): só aparecem se o Sofos
+        não estiver no meio de alguma coisa — pensando, trabalhando,
+        ouvindo ou falando continuam na tela."""
+        with self._lock:
+            livre = self._estado in _LIVRE
+        if livre:
+            self.definir(estado, detalhe)
 
     def acordar(self) -> None:
         """Qualquer atividade do usuário tira do sono."""

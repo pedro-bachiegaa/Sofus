@@ -1,10 +1,11 @@
 """Gera os sprites do mascote (assets/mascot/) a partir da folha de arte
 da capivara (JPEG, fundo preto, grade 6x3 + linha de miniaturas).
 
-    python ferramentas/gerar_mascote.py "<folha.jpeg>" ["<perseguicao.jpeg>"]
+    python ferramentas/gerar_mascote.py "<folha.jpeg>" ["<perseguicao.jpeg>" ["<carinho.jpeg>"]]
 
 A segunda imagem (opcional) é a da capivara policial — vira o estado
-"dragging", usado enquanto o mascote é arrastado (gerar_perseguicao).
+"dragging", usado enquanto o mascote é arrastado (gerar_perseguicao). A
+terceira é a folha de reações a carinho (gerar_carinho).
 
 Pra cada estado escreve em assets/mascot/<estado>/:
     0.png          capivara inteira (fallback / prévia)
@@ -40,6 +41,13 @@ ESTADOS = {
     "long": (2, 0),
     "listening": (2, 1),
     "speaking": (0, 1),
+    "studying": (1, 2),   # livro
+    "morning": (1, 1),    # café
+    "mobile": (2, 2),     # tablet
+    "confused": (1, 3),   # interrogação
+    "alert": (2, 4),      # "!" vermelho
+    "blocked": (1, 5),    # brava
+    "excited": (0, 5),    # animada
 }
 
 
@@ -65,7 +73,10 @@ def _tipo_enfeite(rgb, mascara):
         return "azul"       # gota de suor, zZz
     if r > 150 and g > 120 and b < 110:
         return "amarelo"    # tracinhos de "!", lâmpada
-    if r > 150 and g < 110:
+    # Coração tem vermelho forte (~235); os risquinhos de balanço da folha
+    # de carinho são marrom-avermelhados (~170) e não podem "subir" como
+    # coração.
+    if r > 200 and g < 110:
         return "vermelho"   # coração
     if g > r + 20:
         return "verde"      # check
@@ -75,7 +86,7 @@ def _tipo_enfeite(rgb, mascara):
 # Só as de olho aberto e redondo — sucesso/falando/dormindo/erro já estão
 # de olho fechado na arte; long/listening têm olho "bravo" meio fechado e
 # o fone confunde o detector (conferido visualmente).
-COM_PISCADA = {"idle", "thinking", "working", "waiting"}
+COM_PISCADA = {"idle", "thinking", "working", "waiting", "studying", "mobile", "confused", "alert"}
 
 ANIMACAO_POR_ESTADO = {
     # estado: {tipo de enfeite: animação}
@@ -86,6 +97,10 @@ ANIMACAO_POR_ESTADO = {
     "success": {"verde": "pop"},
     "error": {"escuro": "girar", "azul": "cair"},
     "speaking": {"vermelho": "flutuar"},
+    "confused": {"escuro": "pop"},
+    "alert": {"vermelho": "pop"},
+    "blocked": {"vermelho": "piscar", "escuro": "piscar"},  # a marca de raiva é um vermelho fechado
+    "excited": {"amarelo": "piscar"},
 }
 
 
@@ -213,6 +228,38 @@ def main(origem: Path):
         print(f"{estado:10} olhos={'sim' if olhos else 'não':3}  enfeites: {tipos}")
 
 
+def _frente_sem_xadrez(img: np.ndarray) -> np.ndarray:
+    """Máscara do que é desenho numa arte com fundo xadrez FALSO (o xadrez
+    de "transparente" desenhado dentro do JPEG, com uns riscos brancos por
+    cima): sai por cor — cinza neutro e claro ligado às bordas. Poeira,
+    corações e balões não confundem: são coloridos ou ficam presos dentro
+    de um contorno."""
+    lum = img.max(axis=2)
+    sat = lum - img.min(axis=2)
+    rot_n, _ = ndimage.label((sat < 16) & (lum > 180))
+    borda = np.unique(np.concatenate([rot_n[0], rot_n[-1], rot_n[:, 0], rot_n[:, -1]]))
+    return ~np.isin(rot_n, borda[borda > 0])
+
+
+def _alpha_xadrez(m: np.ndarray) -> np.ndarray:
+    interior = ndimage.binary_erosion(m, iterations=1)
+    a = np.where(interior, 1.0, np.where(m, 0.6, 0.0))
+    a = np.asarray(Image.fromarray((a * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.6)))
+    return a.astype(np.float32) / 255
+
+
+def _recortar_xadrez(img: np.ndarray, m: np.ndarray, origem: tuple[int, int], margem: int = 3):
+    """Peça da máscara `m` como RGBA, mais a posição dela relativa a
+    `origem` (x, y) e a caixa absoluta (x0, y0, x1, y1)."""
+    h, w, _ = img.shape
+    ys, xs = np.where(m)
+    cy0, cx0 = max(0, ys.min() - margem), max(0, xs.min() - margem)
+    cy1, cx1 = min(h, ys.max() + 1 + margem), min(w, xs.max() + 1 + margem)
+    c = (slice(cy0, cy1), slice(cx0, cx1))
+    rgba = np.dstack([img[c], _alpha_xadrez(m[c]) * 255]).astype(np.uint8)
+    return Image.fromarray(rgba, "RGBA"), int(cx0 - origem[0]), int(cy0 - origem[1]), (cx0, cy0, cx1, cy1)
+
+
 def gerar_perseguicao(origem: Path):
     """Estado "dragging" (mascote sendo arrastado) a partir da arte da
     capivara policial correndo atrás da capivara com a tartaruguinha.
@@ -227,13 +274,7 @@ def gerar_perseguicao(origem: Path):
     centraliza por ela, e a cena se estende pra trás (o policial)."""
     img = np.asarray(Image.open(origem).convert("RGB")).astype(np.float32)
     h, w, _ = img.shape
-    lum = img.max(axis=2)
-    sat = lum - img.min(axis=2)
-
-    neutro = (sat < 16) & (lum > 180)
-    rot_n, _ = ndimage.label(neutro)
-    borda = np.unique(np.concatenate([rot_n[0], rot_n[-1], rot_n[:, 0], rot_n[:, -1]]))
-    frente = ~np.isin(rot_n, borda[borda > 0])
+    frente = _frente_sem_xadrez(img)
 
     rot, n = ndimage.label(frente)
     tamanhos = ndimage.sum(frente, rot, range(1, n + 1))
@@ -251,19 +292,10 @@ def gerar_perseguicao(origem: Path):
     y0, x0 = max(0, ys.min() - PAD), max(0, xs.min() - PAD)
     y1, x1 = min(h, ys.max() + 1 + PAD), min(w, xs.max() + 1 + PAD)
 
-    def alpha(m):
-        interior = ndimage.binary_erosion(m, iterations=1)
-        a = np.where(interior, 1.0, np.where(m, 0.6, 0.0))
-        a = np.asarray(Image.fromarray((a * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.6)))
-        return a.astype(np.float32) / 255
+    alpha = _alpha_xadrez
 
     def recortar(m, margem=3):
-        ys, xs = np.where(m)
-        cy0, cx0 = max(0, ys.min() - margem), max(0, xs.min() - margem)
-        cy1, cx1 = min(h, ys.max() + 1 + margem), min(w, xs.max() + 1 + margem)
-        c = (slice(cy0, cy1), slice(cx0, cx1))
-        rgba = np.dstack([img[c], alpha(m[c]) * 255]).astype(np.uint8)
-        return Image.fromarray(rgba, "RGBA"), int(cx0 - x0), int(cy0 - y0), (cx0, cy0, cx1, cy1)
+        return _recortar_xadrez(img, m, (x0, y0), margem)
 
     pasta = DESTINO / "dragging"
     pasta.mkdir(parents=True, exist_ok=True)
@@ -305,7 +337,104 @@ def gerar_perseguicao(origem: Path):
     print(f"dragging   cena {x1 - x0}x{y1 - y0}  enfeites: {resumo}")
 
 
+# Folha de carinho (15 poses, 5x3, sem cursor desenhado): (linha, coluna)
+# -> (nível, nome da pose). A (0, 0) é a capivara normal — fica de fora,
+# o nível 0 é o idle de sempre. Progressão guiada pela segunda folha do
+# Pedro (a numerada, com cursor — só referência, não vira asset).
+POSES_CARINHO = {
+    (0, 1): ("level_1", "piscadinha"),
+    (1, 0): ("level_1", "cabeca_inclinada"),
+    (2, 0): ("level_1", "acompanhando"),
+    (0, 2): ("level_2", "feliz_balancando"),
+    (0, 4): ("level_2", "aconchego"),
+    (2, 1): ("level_2", "abraco"),
+    (2, 3): ("level_2", "carinho_na_tartaruga"),
+    (0, 3): ("level_3", "abraco_coracoes"),
+    (1, 3): ("level_3", "deitada_abracada"),
+    (1, 4): ("level_3", "pedindo_mais"),
+    (1, 1): ("special", "levanta_tartaruga"),
+    (1, 2): ("special", "rolando"),
+    (2, 2): ("special", "derretida"),
+    (2, 4): ("special", "rolando_com_tartaruga"),
+}
+ANIMACAO_CARINHO = {"vermelho": "flutuar", "amarelo": "piscar", "branco": "pop", "escuro": "tremer"}
+
+
+def gerar_carinho(origem: Path):
+    """Poses das reações a carinho (ver carinho.py) em
+    assets/mascot/affection/<nível>/<pose>/, no mesmo formato em camadas
+    dos estados: corpo + enfeites (corações sobem, risquinhos de balanço
+    tremem, estrelinhas piscam).
+
+    Os enfeites dessa folha ficam bem na divisa entre poses vizinhas
+    (os risquinhos da capivara rolando encostam na que levanta a
+    tartaruga), então cada um vai pra capivara MAIS PRÓXIMA pelos pixels,
+    não pela célula da grade."""
+    img = np.asarray(Image.open(origem).convert("RGB")).astype(np.float32)
+    h, w, _ = img.shape
+    rot, n = ndimage.label(_frente_sem_xadrez(img))
+    tamanhos = ndimage.sum(np.ones_like(rot), rot, range(1, n + 1))
+    centros = ndimage.center_of_mass(np.ones_like(rot), rot, range(1, n + 1))
+
+    # Corpos = as 15 maiores peças; o resto (>= 40 px) são enfeites.
+    ordem = np.argsort(-tamanhos)
+    corpos = [int(i) + 1 for i in ordem[:15]]
+    enfeites = [int(i) + 1 for i in ordem[15:] if tamanhos[i] >= 40]
+
+    # Linha/coluna de cada corpo pelo centro (3 faixas de altura, 5 colunas).
+    def celula(i):
+        cy, cx = centros[i - 1]
+        return int(cy // (h / 3)), int(cx // (w / 5))
+
+    distancias = {c: ndimage.distance_transform_edt(rot != c) for c in corpos}
+    dono = {c: [] for c in corpos}
+    for e in enfeites:
+        m = rot == e
+        dono[min(corpos, key=lambda c: distancias[c][m].min())].append(e)
+
+    destino = DESTINO / "affection"
+    for corpo in corpos:
+        pose = POSES_CARINHO.get(celula(corpo))
+        if pose is None:
+            continue
+        nivel, nome = pose
+        pecas = [corpo] + dono[corpo]
+        tudo = ndimage.binary_fill_holes(np.isin(rot, pecas))
+        ys, xs = np.where(tudo)
+        y0, x0 = max(0, ys.min() - PAD), max(0, xs.min() - PAD)
+        y1, x1 = min(h, ys.max() + 1 + PAD), min(w, xs.max() + 1 + PAD)
+
+        pasta = destino / nivel / nome
+        pasta.mkdir(parents=True, exist_ok=True)
+        for velho in pasta.glob("*.png"):
+            velho.unlink()
+        c = (slice(y0, y1), slice(x0, x1))
+        Image.fromarray(np.dstack([img[c], _alpha_xadrez(tudo[c]) * 255]).astype(np.uint8), "RGBA").save(pasta / "0.png")
+
+        corpo_m = ndimage.binary_fill_holes(rot == corpo)
+        peca, px, py, _ = _recortar_xadrez(img, corpo_m, (x0, y0), margem=0)
+        tela = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+        tela.alpha_composite(peca, (px, py))
+        tela.save(pasta / "corpo.png")
+
+        camadas = {"largura": int(x1 - x0), "altura": int(y1 - y0), "corpo": "corpo.png", "enfeites": []}
+        for k, e in enumerate(dono[corpo]):
+            m = ndimage.binary_fill_holes(rot == e)
+            peca, px, py, _ = _recortar_xadrez(img, m, (x0, y0))
+            arquivo = f"deco_{k}.png"
+            peca.save(pasta / arquivo)
+            tipo = _tipo_enfeite(img, m)
+            camadas["enfeites"].append({
+                "arquivo": arquivo, "x": px, "y": py, "tipo": tipo, "animacao": ANIMACAO_CARINHO.get(tipo, "parado"),
+            })
+        (pasta / "camadas.json").write_text(json.dumps(camadas, indent=2), encoding="utf-8")
+        resumo = ", ".join(f"{e['tipo']}→{e['animacao']}" for e in camadas["enfeites"]) or "-"
+        print(f"{nivel}/{nome:22} {x1 - x0}x{y1 - y0}  enfeites: {resumo}")
+
+
 if __name__ == "__main__":
     main(Path(sys.argv[1]))
     if len(sys.argv) > 2:
         gerar_perseguicao(Path(sys.argv[2]))
+    if len(sys.argv) > 3:
+        gerar_carinho(Path(sys.argv[3]))
