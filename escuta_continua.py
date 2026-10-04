@@ -34,6 +34,31 @@ PRE_FALA = 0.5           # s guardados antes do início da fala (não cortar o "
 FILA_MAXIMA = 50         # trava de segurança — quem consome já descarta atraso antes disso
 
 
+# Quanto esperar a continuação de um pedido que parece ter parado no meio
+# (ver parece_incompleta) antes de mandar o que já tem.
+ESPERA_CONTINUACAO = 3.0
+
+# Palavras que ninguém usa pra terminar um pedido: se a fala acaba numa
+# delas, a pessoa só parou pra pensar.
+_TERMINA_PENDURADO = {
+    "e", "mas", "que", "pra", "para", "porque", "então", "tipo", "com", "de", "do", "da",
+    "no", "na", "em", "o", "a", "os", "as", "um", "uma", "ou", "se", "quando", "como", "sobre",
+}
+
+
+def parece_incompleta(texto: str) -> bool:
+    """A fala parou no meio? Visto ao vivo: "...estou querendo formatar..."
+    (o Whisper marca a pausa com reticências) foi respondido só pela
+    metade, sem esperar o resto da pergunta."""
+    t = texto.strip()
+    if not t:
+        return False
+    if t.endswith(("...", "…", ",", ";", ":")):
+        return True
+    ultima = t.rstrip(".!?").split()[-1].lower() if t.rstrip(".!?").split() else ""
+    return ultima in _TERMINA_PENDURADO and not t.endswith(("?", "!"))
+
+
 @dataclass
 class Trecho:
     audio: np.ndarray    # float32, -1..1, 16 kHz — o formato que o Whisper usa direto

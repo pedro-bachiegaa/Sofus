@@ -637,9 +637,14 @@ VERBO_TAREFA = re.compile(
 # de e — mesmo tipo de bug já visto em "documenta"/"documente" e
 # "anota"/"anote"). "verif" é o radical comum a toda conjugação.
 VERIFICAR_PATTERN = re.compile(r"\bverif\w+\b", re.IGNORECASE)
+# Sem "internet" de propósito (tirado em 2026-10-04): era o alvo de
+# "pesquisa na internet", que abria o Google — hoje quem pesquisa é a
+# ferramenta pesquisar_na_web, pelo chat. E "internet" aparece em pergunta
+# comum ("configurar o Windows sem internet"), que caía aqui e terminava em
+# "Não consegui identificar o que fazer".
 ALVO_TAREFA = re.compile(
     r"\b(arquivos?|pastas?|scripts?|document\w+|desktop|[aá]rea de trabalho|"
-    r"onedrive|computador|diret[oó]rio|site|navegador|internet|p[aá]gina|"
+    r"onedrive|computador|diret[oó]rio|site|navegador|p[aá]gina|"
     r"google|youtube|gmail|github|link|expans[aã]o|sala|"
     r"atividades?|e-?mails?|steam|epic|jogos?|games?)\b"
     # OU um nome de arquivo direto, tipo "Insano.replay" — sem isso, "busca
@@ -651,9 +656,30 @@ ALVO_TAREFA = re.compile(
 )
 
 
+# Pergunta ou pedido de ajuda — vai pro chat (Groq, que tem todas as
+# ferramentas, inclusive pesquisar_na_web), não pra rota de arquivo/site.
+# Visto ao vivo (2026-10-04): "preciso de um comando ... pra configurar o
+# Windows sem internet ... ele vai iniciar" tinha um verbo ("iniciar") e
+# um alvo ("internet") e caiu aqui — "Não consegui identificar o que fazer".
+_PEDIDO_DE_AJUDA = re.compile(
+    r"\b(preciso (de|saber|descobrir|entender)|qual (é |e |era )?(o|a|esse|essa|aquele|aquela)|"
+    r"como (eu )?(fa[çz]o|faz|consigo|configur\w+|resolv\w+)|"
+    r"(tem|existe|h[aá]) (um|uma|algum|alguma) (comando|jeito|forma|maneira|atalho)|"
+    r"sei que (tem|existe)|me (ensina|explica|ajuda)|o que (é|significa)|sabe (me dizer|como)|"
+    r"(pode|consegue) pesquisar|(pesquis|procur)\w* (pra|para) mim|(pesquis|procur)\w* na internet)\b",
+    re.IGNORECASE,
+)
+# ...a não ser que fale de um arquivo/pasta/e-mail de verdade.
+_ALVO_DE_ARQUIVO = re.compile(r"\b(arquivos?|pastas?|scripts?|document\w+|diret[oó]rio|e-?mails?)\b", re.IGNORECASE)
+
+
 def eh_pedido_de_tarefa(texto: str) -> bool:
     """Pré-filtro barato: só considera 'tarefa' se tiver um verbo de ação E
-    um alvo (arquivo/pasta/script/site) — evita disparar em conversa normal."""
+    um alvo (arquivo/pasta/script/site) — evita disparar em conversa normal.
+    Pergunta/pedido de ajuda sem arquivo no meio fica de fora (ver
+    _PEDIDO_DE_AJUDA)."""
+    if _PEDIDO_DE_AJUDA.search(texto) and not _ALVO_DE_ARQUIVO.search(texto):
+        return False
     return bool(VERBO_TAREFA.search(texto) and ALVO_TAREFA.search(texto))
 
 

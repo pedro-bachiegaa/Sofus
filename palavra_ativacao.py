@@ -21,9 +21,19 @@ import unicodedata
 # "Sofos" dito pela própria voz Piper do Sofos, até emendado no meio de
 # uma conversa — "tu sofres" quase não se usa no Brasil; "sofre"/"sofro"
 # (que se usam) continuam de fora.
-_FORMAS = {"sofos", "sofo", "sofs", "sofros", "sofres"}
+_FORMAS = {"sofos", "sofo", "sofs", "sofros", "sofres", "solfos"}  # "Solfus": visto ao vivo
+# "Sofas" (visto ao vivo, várias vezes seguidas, com o Pedro chamando) só
+# como PRIMEIRA palavra da fala — no meio da frase é "sofás", o móvel.
+_SO_NO_COMECO = {"sofas"}
 
 _PALAVRA = re.compile(r"[^\W\d_]+")
+
+# "Só faz": como o Whisper ouviu "Sofos" ao vivo em 2026-10-04, numa
+# pergunta inteira que acabou ignorada ("Só faz, preciso formatar o PC...").
+# Só vale como as DUAS PRIMEIRAS palavras da fala: "só faz isso" no meio de
+# uma frase é português comum. Risco aceito pelo Pedro: alguém no fundo
+# começando uma frase com "só faz..." ativa o Sofos.
+_SO_FAZ_NO_COMECO = "sofas"
 
 
 def _normalizar(palavra: str) -> str:
@@ -42,12 +52,15 @@ def achar(texto: str) -> tuple[int, int] | None:
     """(início, fim) da palavra de ativação no texto, ou None."""
     palavras = list(_PALAVRA.finditer(texto))
     for i, m in enumerate(palavras):
-        if _normalizar(m.group()) in _FORMAS:
+        forma = _normalizar(m.group())
+        if forma in _FORMAS or (i == 0 and forma in _SO_NO_COMECO):
             return m.start(), m.end()
         # Nome quebrado em dois pedaços: "só fos", "so-fos".
         if i + 1 < len(palavras):
             prox = palavras[i + 1]
             entre = texto[m.end():prox.start()]
-            if entre.strip(" -") == "" and _normalizar(m.group() + prox.group()) in _FORMAS:
-                return m.start(), prox.end()
+            if entre.strip(" -") == "":
+                junto = _normalizar(m.group() + prox.group())
+                if junto in _FORMAS or (i == 0 and junto == _SO_FAZ_NO_COMECO):
+                    return m.start(), prox.end()
     return None

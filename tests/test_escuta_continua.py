@@ -86,5 +86,29 @@ class CaptadorTests(unittest.TestCase):
         self.assertEqual(_rodar(roteiro, pausado=lambda: True), [])
 
 
+class PareceIncompletaTests(unittest.TestCase):
+    def test_parou_no_meio(self):
+        for texto in [
+            "bom dia. Então, estou com um problema no meu Windows 11. Estou querendo formatar...",
+            "me lembra de comprar pão e",
+            "toca aquela música do",
+            "preciso de ajuda com uma coisa,",
+            "o comando é…",
+        ]:
+            with self.subTest(texto=texto):
+                self.assertTrue(escuta_continua.parece_incompleta(texto))
+
+    def test_pedido_completo(self):
+        for texto in [
+            "que horas são?",
+            "toca a playlist de treino",
+            "me lembra de beber água às 15h.",
+            "pode pesquisar pra mim?",
+            "",
+        ]:
+            with self.subTest(texto=texto):
+                self.assertFalse(escuta_continua.parece_incompleta(texto))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -397,12 +397,27 @@ _PERMANENTE_PATTERN = re.compile(
 _VALOR_SIMPLES = re.compile(r"(\d+(?:[.,]\d{1,2})?)")
 
 
+# Resposta de verdade a "foi tudo normal?" é curta ("não fui, meu pai me
+# buscou"). Visto ao vivo (2026-10-04): 60+ palavras de conversa de fundo
+# captadas pela escuta contínua continham "eu acho que não" e marcaram um
+# transporte como não ocorrido, com a conversa inteira de observação.
+MAX_PALAVRAS_RESPOSTA = 20
+
+
+def tem_pendencia_aberta() -> bool:
+    """Tem pergunta da rotina esperando resposta (o widget usa pra deixar
+    responder sem repetir "Sofos")."""
+    return _pendencia_aberta is not None
+
+
 def eh_resposta_a_pendencia(texto: str) -> bool:
     """True só se existir pendência aberta E o texto bater num padrão
     reconhecido — nunca engole uma mensagem só porque existe pendência
     aberta; texto não reconhecido segue pro fluxo normal, intocado."""
     try:
         if _pendencia_aberta is None:
+            return False
+        if len(texto.split()) > MAX_PALAVRAS_RESPOSTA:
             return False
         if _pendencia_aberta.aguardando_valor_de is not None:
             return bool(_VALOR_SIMPLES.search(texto))

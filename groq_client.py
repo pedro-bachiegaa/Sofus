@@ -27,11 +27,15 @@
 #  widget.py's _resolver_tarefa).
 
 import json
+import re
+import time
 
 import requests
 
+import pesquisa_web
 import tools_registry
 from config import GROQ_API_KEY, GROQ_MODEL
+from formatacao import sem_markdown
 
 _CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
@@ -48,10 +52,23 @@ class GroqIndisponivelError(Exception):
 # fala não faz sentido nenhum) quanto a UI (mostra texto cru, não
 # renderiza markdown). Anexado no fim do system message de quem chama,
 # nunca substitui a personalidade/regras que já vêm de lá.
+#
+# Mesmo assim o modelo às vezes ignora (visto ao vivo em 2026-10-04: uma
+# pergunta sobre um comando virou um tutorial de 40 linhas com negrito e
+# listas) — por isso a resposta também passa por formatacao.sem_markdown,
+# e a instrução pede pra responder PRIMEIRO o que foi perguntado e
+# pesquisar (pesquisa_web.py) em vez de chutar.
 _INSTRUCAO_FORMATO = (
     "\n\nResponda sempre em texto corrido, como se estivesse falando em voz "
     "alta — nunca use markdown (sem #, sem **, sem tabelas, sem listas com "
-    "- ou números). Seja direto e conciso, não escreva um artigo."
+    "- ou números). Comece pela resposta exata do que foi perguntado (o "
+    "comando, o número, o nome) e seja curto: no máximo um parágrafo, não "
+    "escreva um tutorial se ninguém pediu. Pergunta técnica — comando, "
+    "configuração, instalação, erro de programa, passo a passo de como fazer "
+    "algo no computador — SEMPRE use a ferramenta pesquisar_na_web antes de "
+    "responder, mesmo achando que sabe (visto ao vivo: respondeu de memória um "
+    "comando errado). Faça o mesmo pra qualquer coisa atual (preço, notícia, "
+    "horário) ou quando pedirem pra pesquisar."
 )
 
 
@@ -64,6 +81,21 @@ def _com_instrucao_formato(mensagens: list[dict]) -> list[dict]:
     return mensagens
 
 
+ESPERA_MAXIMA_LIMITE = 12.0  # s — acima disso, desiste e deixa cair pro Ollama local
+
+
+def _postar(corpo: dict) -> requests.Response:
+    try:
+        return requests.post(
+            _CHAT_URL,
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+            json=corpo,
+            timeout=20,
+        )
+    except requests.RequestException as e:
+        raise GroqIndisponivelError(f"falha de rede: {e}") from e
+
+
 def responder_com_ferramentas(mensagens: list[dict]) -> str:
     """mensagens no formato Ollama/OpenAI ({"role": ..., "content": ...}).
     Levanta GroqIndisponivelError se a chave não estiver configurada ou a
@@ -72,21 +104,30 @@ def responder_com_ferramentas(mensagens: list[dict]) -> str:
     if not GROQ_API_KEY:
         raise GroqIndisponivelError("GROQ_API_KEY não configurada.")
 
-    try:
-        resp = requests.post(
-            _CHAT_URL,
-            headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-            json={
-                "model": GROQ_MODEL,
-                "messages": _com_instrucao_formato(mensagens),
-                "tools": tools_registry.SCHEMAS,
-                "tool_choice": "auto",
-                "temperature": 0.4,
-            },
-            timeout=20,
-        )
-    except requests.RequestException as e:
-        raise GroqIndisponivelError(f"falha de rede: {e}") from e
+    # A pesquisa (pesquisa_web.py) recebe do modelo só um resumo da
+    # pergunta — guarda a frase original pra ela ver também.
+    ultima_do_usuario = next((m["content"] for m in reversed(mensagens) if m.get("role") == "user"), "")
+    pesquisa_web.definir_pergunta_original(ultima_do_usuario)
+
+    corpo = {
+        "model": GROQ_MODEL,
+        "messages": _com_instrucao_formato(mensagens),
+        "tools": tools_registry.SCHEMAS,
+        "tool_choice": "auto",
+        "temperature": 0.4,
+    }
+    resp = _postar(corpo)
+    # Limite de tokens por minuto do plano gratuito: se a espera pedida é
+    # curta, vale esperar e tentar de novo — cair pro Ollama local (quem
+    # chama faz isso com o erro) daria uma resposta pior, sem ferramentas,
+    # sem o Pedro saber por quê. Medido: ~3,5k tokens por pergunta só no
+    # chat, de 8k por minuto.
+    if resp.status_code == 429:
+        espera = re.search(r"try again in ([\d.]+)s", resp.text)
+        if espera and float(espera.group(1)) <= ESPERA_MAXIMA_LIMITE:
+            print(f"[GROQ] limite por minuto, esperando {float(espera.group(1)):.0f}s pra tentar de novo")
+            time.sleep(float(espera.group(1)) + 0.5)
+            resp = _postar(corpo)
 
     if not resp.ok:
         raise GroqIndisponivelError(f"{resp.status_code}: {resp.text}")
@@ -103,4 +144,4 @@ def responder_com_ferramentas(mensagens: list[dict]) -> str:
             args = {}
         return tools_registry.executar_ferramenta(nome, args)
 
-    return escolha.get("content") or "Não consegui gerar uma resposta agora."
+    return sem_markdown(escolha.get("content") or "") or "Não consegui gerar uma resposta agora."

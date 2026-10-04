@@ -12,6 +12,8 @@ class PalavraAtivacaoTests(unittest.TestCase):
             "Sophus abre o Spotify", "Sófos", "Sôfus", "Zofos liga a luz", "Sofoz",
             "Soffos", "Sofoss", "Sofhos", "Sofros, que dia é hoje", "ok sofo",
             "Só fos, me lembra de beber água", "so-fos", "Soufos", "sofres que os são",
+            "Só faz preciso informar o PC e estou baixando o Windows 11", "só faz, que horas são?",
+            "Sofas.", "Solfus.", "Sofas, que horas são?",
         ]:
             with self.subTest(texto=texto):
                 self.assertIsNotNone(palavra_ativacao.achar(texto))
@@ -22,6 +24,8 @@ class PalavraAtivacaoTests(unittest.TestCase):
             "que gatinhos fofos", "a sopa tá quente", "sopas de letrinha",
             "os sócios chegaram", "solos do Brasil", "sofisticado", "filosofia",
             "só falta isso", "só foi ontem",
+            "ele só faz isso", "você só faz besteira", "comprei uns sofás", "os sofas da sala",
+            "Selfies",
         ]:
             with self.subTest(texto=texto):
                 self.assertIsNone(palavra_ativacao.achar(texto))

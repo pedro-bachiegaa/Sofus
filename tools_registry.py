@@ -68,6 +68,25 @@ from files import (
     run_script,
 )
 from jogos import ABRIR_JOGO_EPIC_TOOL, ABRIR_JOGO_STEAM_TOOL, abrir_jogo_epic, abrir_jogo_steam
+from knowledge import (
+    LEARN_TOPIC_DEEPLY_TOOL,
+    LEARN_WIKIPEDIA_TOOL,
+    SEARCH_KNOWLEDGE_TOOL,
+    learn_from_wikipedia,
+    learn_topic_deeply,
+    search_knowledge,
+)
+from lembretes import (
+    ALTERAR_LEMBRETE_TOOL,
+    APAGAR_LEMBRETE_TOOL,
+    CRIAR_LEMBRETE_TOOL,
+    LISTAR_LEMBRETES_TOOL,
+    alterar_lembrete_por_pedido,
+    apagar_lembrete_por_pedido,
+    criar_lembrete_por_pedido,
+    resolver_listar_lembretes,
+)
+from pesquisa_web import PESQUISAR_WEB_TOOL, pesquisar_na_web
 from spotify import (
     SPOTIFY_ADICIONAR_ATUAL_PLAYLIST_TOOL,
     SPOTIFY_ADICIONAR_FILA_TOOL,
@@ -207,6 +226,21 @@ def _resolver_caminho_email(args: dict) -> "ArgsValidos | ArgsInvalidos":
 
 
 REGISTRO: dict[str, Tool] = {
+    # Só leitura (a pesquisa) ou só grava na base de conhecimento do
+    # próprio Sofos (o estudo) — sem Permission Manager, como as outras de
+    # leitura. As três de conhecimento existiam em knowledge.py mas tinham
+    # ficado fora daqui: o chat livre (groq_client) só oferece ao modelo o
+    # que está neste registro, então o Sofos não conseguia mais estudar.
+    "pesquisar_na_web": Tool(PESQUISAR_WEB_TOOL, pesquisar_na_web),
+    # Lembretes pelo chat livre: antes o Groq não tinha como criar/mudar
+    # lembrete e ensinava a usar o Calendário do Windows (ver lembretes.py).
+    "criar_lembrete": Tool(CRIAR_LEMBRETE_TOOL, criar_lembrete_por_pedido),
+    "listar_lembretes": Tool(LISTAR_LEMBRETES_TOOL, resolver_listar_lembretes),
+    "alterar_lembrete": Tool(ALTERAR_LEMBRETE_TOOL, alterar_lembrete_por_pedido),
+    "apagar_lembrete": Tool(APAGAR_LEMBRETE_TOOL, apagar_lembrete_por_pedido),
+    "learn_from_wikipedia": Tool(LEARN_WIKIPEDIA_TOOL, learn_from_wikipedia),
+    "learn_topic_deeply": Tool(LEARN_TOPIC_DEEPLY_TOOL, learn_topic_deeply),
+    "search_knowledge": Tool(SEARCH_KNOWLEDGE_TOOL, search_knowledge),
     "list_files": Tool(LIST_FILES_TOOL, list_files),
     "read_file": Tool(READ_FILE_TOOL, read_file),
     "open_path": Tool(OPEN_PATH_TOOL, open_path),
@@ -254,6 +288,18 @@ REGISTRO: dict[str, Tool] = {
 }
 
 SCHEMAS = [tool.schema for tool in REGISTRO.values()]
+
+# Só o que a rota de arquivo/site (tarefas.eh_pedido_de_tarefa) resolve —
+# é o que o planejador LOCAL recebe (widget._resolver_tarefa e o mesmo
+# fluxo em llm_client.py). Testado ao vivo (2026-10-04): com as 38
+# ferramentas, o llama3.2:3b se perdia e não chamava nenhuma ("abre a pasta
+# downloads" -> "Não consegui identificar o que fazer"); com estas, acerta.
+# O chat livre (groq_client.py, modelo bem maior) continua com SCHEMAS.
+_FERRAMENTAS_DO_PLANEJADOR_LOCAL = (
+    "list_files", "read_file", "open_path", "run_script", "open_url", "open_sala_futuro",
+    "buscar_arquivo", "enviar_arquivo_email", "abrir_jogo_steam", "abrir_jogo_epic",
+)
+SCHEMAS_PLANEJADOR_LOCAL = [REGISTRO[nome].schema for nome in _FERRAMENTAS_DO_PLANEJADOR_LOCAL]
 
 
 def _detalhe_confirmacao(nome: str, args: dict) -> str:

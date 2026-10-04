@@ -459,6 +459,8 @@ def _falar_um(texto: str, sintetizar, pular_remocao_login: bool = False, velocid
     seguros falados em voz alta) e resume o texto se for longo, só então
     chama a síntese de voz."""
     texto = _remover_urls(texto)
+    # "Fonte: <site>" do fim das pesquisas (pesquisa_web.py) fica só na tela.
+    texto = re.sub(r"(?im)^\s*fonte:.*$", "", texto).strip()
     if not pular_remocao_login:
         texto = _remover_login_sala_futuro(texto)
     sintetizar(_resumir_para_fala(texto), velocidade)

@@ -384,7 +384,7 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
             planning_response = client.chat(
                 model=OLLAMA_FILE_PLANNING_MODEL,
                 messages=planning_messages,
-                tools=tools_registry.SCHEMAS,
+                tools=tools_registry.SCHEMAS_PLANEJADOR_LOCAL,
                 stream=False,
                 keep_alive=KEEP_ALIVE,
                 options={"num_thread": 12},

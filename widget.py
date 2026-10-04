@@ -186,11 +186,13 @@ ESCUTA_CONTINUA_ATIVADA = os.getenv("SOFOS_ESCUTA_CONTINUA", "true").lower() == 
 # ocupado) é descartado: transcrever o passado só atrasaria o que está
 # sendo dito agora.
 ESCUTA_ATRASO_MAXIMO = float(os.getenv("SOFOS_ESCUTA_ATRASO_MAXIMO", "20"))
-# Depois de reconhecer "Sofos"/"Sofus", quanto tempo o próximo trecho
-# ouvido ainda conta como continuação do mesmo pedido, sem precisar repetir
-# a palavra de ativação de novo (ex: "Sofos, cria uma tarefa..." — pausa —
-# "...pra amanhã às 10h" ainda cola no mesmo comando).
+# Janela em que a próxima fala vale sem repetir "Sofos" — só em dois casos
+# (ver _loop_escuta_continua): depois de "Sofos" dito sozinho (o pedido vem
+# a seguir), ou depois de o Sofos fazer uma pergunta (aí só resposta curta,
+# até VOZ_GRACE_MAX_PALAVRAS). Pedido com pausa no meio ("cria uma
+# tarefa..." — pausa — "pra amanhã") é emendado por _esperar_resto_da_fala.
 VOZ_GRACE_SEGUNDOS = float(os.getenv("SOFOS_VOZ_GRACE_SEGUNDOS", "8"))
+VOZ_GRACE_MAX_PALAVRAS = 6
 # Quanto tempo depois do Sofos parar de falar a escuta contínua fica em
 # silêncio antes de voltar a gravar — evita ele se auto-ouvir pelo rabo do
 # próprio áudio ainda ecoando pelas caixas de som (mesma ideia do
@@ -634,7 +636,7 @@ def _resolver_tarefa(
         resposta = cliente.chat(
             model=MODELO_TAREFAS,
             messages=mensagens,
-            tools=tools_registry.SCHEMAS,
+            tools=tools_registry.SCHEMAS_PLANEJADOR_LOCAL,
             stream=False,
             keep_alive="30m",
             options={"num_thread": 12},
@@ -943,6 +945,8 @@ class JanelaFlutuante:
     def _ao_executar_ferramenta(self, nome: str):
         if nome in _FERRAMENTAS_DE_ESTUDO:
             self.estado.definir(Estado.STUDYING, "Estudando...")
+        elif nome == "pesquisar_na_web":
+            self.estado.definir(Estado.WORKING, "Pesquisando...")
 
     def _ao_bloquear_acao(self, acao: str):
         self.estado.definir(Estado.BLOCKED)
@@ -1065,6 +1069,11 @@ class JanelaFlutuante:
 
     def enviar_texto(self, texto: str):
         texto = (texto or "").strip()
+        # "Sofos, ..." digitado no começo sai, igual na voz — visto ao vivo
+        # virando parte do título de um lembrete ("Sofos, de comprar pão").
+        chamado = palavra_ativacao.achar(texto)
+        if chamado and chamado[0] == 0:
+            texto = texto[chamado[1]:].strip(" ,.:") or texto
         if not texto:
             return
         self.estado.acordar()  # pela voz, o "🎤" da palavra de ativação já acorda
@@ -1704,12 +1713,17 @@ class JanelaFlutuante:
         threading.Thread(target=self._mostrar_nivel_mic, args=(captador,), daemon=True).start()
 
         grace_ate = 0.0
+        graca_so_resposta_curta = False  # janela aberta só pra responder uma pergunta do Sofos
+        devolvido = None  # trecho tirado da fila esperando continuação, mas que era fala nova
         try:
             while not self._parar_escuta.is_set():
-                try:
-                    trecho_audio = captador.fila.get(timeout=0.3)
-                except queue.Empty:
-                    continue
+                if devolvido is not None:
+                    trecho_audio, devolvido = devolvido, None
+                else:
+                    try:
+                        trecho_audio = captador.fila.get(timeout=0.3)
+                    except queue.Empty:
+                        continue
                 if self._voz_mutado:
                     continue
 
@@ -1732,23 +1746,36 @@ class JanelaFlutuante:
                 if trecho:
                     inicio, fim = trecho
                     resto = (texto[:inicio] + " " + texto[fim:]).strip(" ,.")
+                elif em_graca and graca_so_resposta_curta and len(texto.split()) > VOZ_GRACE_MAX_PALAVRAS:
+                    # Esperando um "sim"/"foi normal" — falação comprida sem
+                    # "Sofos" é conversa de outra pessoa, não a resposta.
+                    self._print_console(f"  (ouvido, sem chamar o Sofos: {texto.strip()})")
+                    continue
                 elif em_graca:
                     resto = texto.strip()
                 else:
                     continue  # _transcrever_trecho já deixou registrado no console
 
-                grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
+                # A janela de graça é usada UMA vez — não se renova sozinha.
+                # Antes cada pedido reabria a janela, e com conversa no fundo
+                # ela se emendava sem fim (visto ao vivo: "ai que bonitinho"
+                # das pessoas na sala virando pedidos, e um "eu acho que não"
+                # respondendo a pergunta da rotina).
+                grace_ate, graca_so_resposta_curta = 0.0, False
                 if not resto:
                     # Só disse "Sofos" sozinho — confirma em voz que está
                     # ouvindo (pedido do Pedro: sem isso ficava em silêncio
-                    # total e não dava pra saber se funcionou) e mantém a
-                    # janela de graça aberta pro pedido vir a seguir, sem
-                    # repetir a palavra de ativação.
+                    # total e não dava pra saber se funcionou) e abre a
+                    # janela de graça pro pedido vir a seguir, de qualquer
+                    # tamanho, sem repetir a palavra de ativação.
+                    grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
                     self.estado.definir(Estado.LISTENING)
                     self._mostrar("sistema", "Sofos: Estou ouvindo...\n\n")
                     if VOZ_ATIVADA:
                         voz.falar("Estou ouvindo.")
                     continue
+
+                resto, devolvido = self._esperar_resto_da_fala(voz, captador, trecho_audio, resto)
 
                 self._mostrar("destaque", f"Você (voz): {resto}\n")
                 self._talvez_saudar_retorno()
@@ -1760,15 +1787,51 @@ class JanelaFlutuante:
                     self._print_console(f"[voz] erro ao processar comando: {e}")
                 finally:
                     self._habilitar_botoes()
-                    # Refaz a janela de graça a partir de quando a resposta
-                    # terminou de ser processada, não de quando o áudio
-                    # começou — senão um comando longo de processar poderia
-                    # sair da janela de graça antes mesmo de terminar.
-                    grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
+                    # Só reabre se o Sofos FEZ uma pergunta (confirmação,
+                    # rotina) — e aí só pra resposta curta. Contado a partir
+                    # do fim da resposta, não do começo do áudio.
+                    if self._esperando_resposta_curta():
+                        grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
+                        graca_so_resposta_curta = True
         finally:
             # Espera o captador fechar o microfone de forma limpa (ver
             # fechar()) antes desta thread acabar.
             captador.esperar_fim(1.5)
+
+    def _esperando_resposta_curta(self) -> bool:
+        """O Sofos acabou de perguntar algo que se responde em poucas
+        palavras: confirmação do Permission Manager ou do commit, código
+        pendente, ou a pergunta da rotina ("foi tudo normal?")."""
+        return bool(
+            permissions.tem_pendente()
+            or self._commit_pendente
+            or self._codigo_pendente
+            or rotina.tem_pendencia_aberta()
+        )
+
+    def _esperar_resto_da_fala(self, voz, captador, ultimo, texto: str):
+        """Se o pedido parece ter parado no meio (pausa pra pensar —
+        escuta_continua.parece_incompleta), espera o próximo trecho por
+        até ESPERA_CONTINUACAO e junta. Visto ao vivo: "...estou querendo
+        formatar..." foi respondido só pela metade. Devolve (texto,
+        trecho_que_não_era_continuação | None) — esse volta pro loop como
+        fala nova, nada é jogado fora."""
+        import escuta_continua
+
+        for _ in range(3):  # no máximo 3 emendas
+            if not escuta_continua.parece_incompleta(texto):
+                break
+            self._atualizar_status("🎤 Ouvindo o resto...")
+            try:
+                proximo = captador.fila.get(timeout=escuta_continua.ESPERA_CONTINUACAO)
+            except queue.Empty:
+                break
+            if proximo.inicio - ultimo.fim > escuta_continua.ESPERA_CONTINUACAO + 0.5:
+                return texto, proximo
+            continuacao = voz.transcrever(proximo.audio).strip()
+            texto = f"{texto.rstrip(' .…')} {continuacao}".strip()
+            ultimo = proximo
+        return texto, None
 
     def _transcrever_trecho(self, voz, trecho, em_graca: bool) -> str | None:
         """Texto do trecho, ou None se não era pra gente.

@@ -372,6 +372,31 @@ def confirmar_lembrete_mobile(lembrete_id: int) -> None:
     conn.close()
 
 
+def atualizar_lembrete(lembrete_id: int, texto: str | None = None, quando_iso: str | None = None) -> None:
+    """Muda o texto e/ou o horário. Horário novo zera os avisos já dados
+    (toast, push, banner) — senão um lembrete adiado nunca avisaria de novo."""
+    sets, valores = [], []
+    if texto is not None:
+        sets.append("texto = ?")
+        valores.append(texto)
+    if quando_iso is not None:
+        sets += ["quando = ?", "notificado_desktop = 0", "push_notificado = 0", "confirmado_mobile = 0"]
+        valores.append(quando_iso)
+    if not sets:
+        return
+    conn = get_connection()
+    conn.execute(f"UPDATE lembretes SET {', '.join(sets)} WHERE id = ?", (*valores, lembrete_id))
+    conn.commit()
+    conn.close()
+
+
+def apagar_lembrete(lembrete_id: int) -> None:
+    conn = get_connection()
+    conn.execute("DELETE FROM lembretes WHERE id = ?", (lembrete_id,))
+    conn.commit()
+    conn.close()
+
+
 def init_resumo_diario_db() -> None:
     conn = get_connection()
     conn.execute(
