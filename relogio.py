@@ -14,15 +14,37 @@ mandariam push em dobro e disputariam as mesmas tarefas vencidas.
 
 import threading
 import time
+from pathlib import Path
 
 import rotina
 from agenda import sincronizar_lembretes_agenda
-from config import SERVIDOR_PRINCIPAL
+from backup_banco import fazer_backup
+from config import DB_PATH, SERVIDOR_PRINCIPAL
 from financas import sincronizar_lembretes_contas_fixas
 from lembretes import lembretes_checar_push
 from tasks import checar_tasks_e_executar
 
 INTERVALO_SEGUNDOS = 60
+
+_ultima_falha_backup = 0.0
+
+
+def _backup_diario() -> None:
+    """Cópia do dia em <pasta do banco>/backups (C:\\SofosData\\backups no
+    notebook) — ver backup_banco.py. Depois que a de hoje existe, é só um
+    stat por minuto. Se falhar, só tenta de novo depois de 1 h (senão o
+    mesmo erro sairia no log a cada minuto)."""
+    global _ultima_falha_backup
+    if time.monotonic() - _ultima_falha_backup < 3600 and _ultima_falha_backup:
+        return
+    try:
+        feito = fazer_backup(Path(DB_PATH).parent / "backups", origem=Path(DB_PATH))
+    except Exception:
+        _ultima_falha_backup = time.monotonic()
+        raise
+    if feito:
+        print(f"[relogio] backup do banco: {feito}")
+
 
 # Cada checagem isolada no seu próprio try/except — Firestore/Calendar fora
 # do ar não trava as outras.
@@ -32,6 +54,7 @@ _CHECAGENS = (
     ("agenda", sincronizar_lembretes_agenda),
     ("tasks", checar_tasks_e_executar),
     ("rotina", rotina.reconciliar_hoje),
+    ("backup", _backup_diario),
 )
 
 

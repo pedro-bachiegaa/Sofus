@@ -216,6 +216,15 @@ Arduino — que só existe nessa máquina).
    (`relogio.py`), pra tudo funcionar mesmo com o PC desligado. O widget
    fica só com o toast do Windows.
 
+7. **Backup do banco** (`backup_banco.py`): fora do OneDrive, o `sofos.db`
+   não tem mais cópia nenhuma por conta própria. O relógio do servidor
+   faz uma por dia em `C:\SofosData\backups`, e no PC principal a tarefa
+   agendada `SofosBackup` (todo dia às 13h e ao logar) grava outra em
+   `OneDrive\Backups Sofos`, que vai pra nuvem. Cada lugar guarda os últimos
+   7 dias, e o resultado de cada execução fica em `backup.log`. Pra
+   restaurar: Sofos fechado nas duas máquinas, copiar o
+   `sofos-AAAA-MM-DD.db` escolhido por cima de `C:\SofosData\sofos.db`.
+
 Os streams MJPEG de dominó/leitor de cartas continuam só locais (usados só
 pela UI do próprio widget, nunca pelo celular).
 
