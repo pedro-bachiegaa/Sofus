@@ -11,7 +11,7 @@ class PalavraAtivacaoTests(unittest.TestCase):
             "Sofos, que horas são?", "Sofus que horas são", "Sophos, toca uma música",
             "Sophus abre o Spotify", "Sófos", "Sôfus", "Zofos liga a luz", "Sofoz",
             "Soffos", "Sofoss", "Sofhos", "Sofros, que dia é hoje", "ok sofo",
-            "Só fos, me lembra de beber água", "so-fos", "Soufos",
+            "Só fos, me lembra de beber água", "so-fos", "Soufos", "sofres que os são",
         ]:
             with self.subTest(texto=texto):
                 self.assertIsNotNone(palavra_ativacao.achar(texto))

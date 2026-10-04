@@ -17,8 +17,11 @@ import unicodedata
 
 # Formas fonéticas aceitas (depois de _normalizar). "sofros": visto ao
 # vivo o Whisper ouvindo um "r" a mais ("Sofros"); exige o s final pra
-# não pegar "sofro" (verbo sofrer).
-_FORMAS = {"sofos", "sofo", "sofs", "sofros"}
+# não pegar "sofro" (verbo sofrer). "sofres": é como o Whisper transcreveu
+# "Sofos" dito pela própria voz Piper do Sofos, até emendado no meio de
+# uma conversa — "tu sofres" quase não se usa no Brasil; "sofre"/"sofro"
+# (que se usam) continuam de fora.
+_FORMAS = {"sofos", "sofo", "sofs", "sofros", "sofres"}
 
 _PALAVRA = re.compile(r"[^\W\d_]+")
 

@@ -96,6 +96,11 @@ function setMuted(mudo) {
   micBtn.title = mudo ? 'Microfone mutado — clique pra reativar' : 'Sofos ouvindo — diga "Sofos" — clique pra mutar';
 }
 
+// Volume do microfone ao vivo (0..1) — ver .icon-btn.mic no style.css.
+function setNivelMic(nivel) {
+  micBtn.style.setProperty('--nivel', nivel);
+}
+
 // ── funções expostas pro Python chamar via window.evaluate_js(...) ──
 window.sofosSetState = setState;
 window.sofosSetDetail = setDetail;
@@ -104,6 +109,7 @@ window.sofosAddHistory = addHistory;
 window.sofosClear = clearAll;
 window.sofosSetBusy = setBusy;
 window.sofosSetMuted = setMuted;
+window.sofosSetNivelMic = setNivelMic;
 window.sofosStartAmp = startAmp;
 window.sofosStopAmp = stopAmp;
 

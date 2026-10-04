@@ -31,6 +31,7 @@ def _marcar_boot(etapa: str) -> None:
 
 import json
 import os
+import queue
 import re
 import shutil
 import socket
@@ -176,18 +177,15 @@ MODELO_TAREFAS = os.getenv("OLLAMA_FILE_PLANNING_MODEL", "llama3.2:3b")
 # Voz ativada por padrão? Pode desligar pra resposta só em texto
 VOZ_ATIVADA = os.getenv("SOFOS_VOZ", "true").lower() == "true"
 
-# Escuta contínua (ver JanelaFlutuante._loop_escuta_continua): o mic fica
-# sempre ligado, ouvindo em janelas curtas, e só age quando reconhece a
-# palavra de ativação — sem isso, "Sofos"/"Sofus" nunca dispara nada e o
-# botão do mic vira só mudo/desmudo. ESCUTA_CONTINUA_JANELA é só o tempo
-# de ESPERA pela fala começar (bem menor que os 30s do push-to-talk de
-# propósito, pra reiniciar rápido em cima de silêncio puro — ver
-# voz.ouvir_continuo, que nem chama o Whisper nesse caso) — depois que a
-# fala já começou, a gravação em si usa o mesmo teto generoso do
-# push-to-talk (voz.DURACAO_MAXIMA/30s), não esse valor aqui, senão corta
-# frase longa no meio (bug visto ao vivo e corrigido em voz.py).
+# Escuta contínua (ver JanelaFlutuante._loop_escuta_continua e
+# escuta_continua.py): o mic fica sempre ligado e só age quando reconhece
+# a palavra de ativação — sem isso, "Sofos" nunca dispara nada e o botão
+# do mic vira só mudo/desmudo.
 ESCUTA_CONTINUA_ATIVADA = os.getenv("SOFOS_ESCUTA_CONTINUA", "true").lower() == "true"
-ESCUTA_CONTINUA_JANELA = float(os.getenv("SOFOS_ESCUTA_CONTINUA_JANELA", "6"))
+# Trecho de conversa de fundo que esperou mais que isso na fila (Whisper
+# ocupado) é descartado: transcrever o passado só atrasaria o que está
+# sendo dito agora.
+ESCUTA_ATRASO_MAXIMO = float(os.getenv("SOFOS_ESCUTA_ATRASO_MAXIMO", "20"))
 # Depois de reconhecer "Sofos"/"Sofus", quanto tempo o próximo trecho
 # ouvido ainda conta como continuação do mesmo pedido, sem precisar repetir
 # a palavra de ativação de novo (ex: "Sofos, cria uma tarefa..." — pausa —
@@ -1631,119 +1629,147 @@ class JanelaFlutuante:
 
     def _loop_escuta_continua(self):
         """Escuta ambiente sempre ligada (ver ESCUTA_CONTINUA_ATIVADA,
-        iniciada em __init__) — grava em janelas curtas
-        (voz.ouvir_continuo_do_stream) e só age quando reconhece a
-        palavra de ativação "Sofos"/"Sofus" no início, ou dentro da janela
-        de graça logo depois de um pedido reconhecido (VOZ_GRACE_SEGUNDOS),
-        sem precisar repetir a palavra toda vez pra um pedido em duas
-        partes ("Sofos, cria uma tarefa" — pausa — "pra amanhã às 10h").
+        iniciada em __init__). Só age quando reconhece a palavra de
+        ativação "Sofos" (palavra_ativacao.py), ou num trecho falado dentro
+        da janela de graça logo depois de um pedido reconhecido
+        (VOZ_GRACE_SEGUNDOS) — pra um pedido em duas partes ("Sofos, cria
+        uma tarefa" — pausa — "pra amanhã às 10h") não precisar repetir
+        o nome.
 
-        Mantém o microfone (voz.stream_continuo) ABERTO o tempo inteiro
-        entre um ciclo e outro, em vez de abrir/fechar o device a cada
-        ciclo — visto ao vivo que abrir de novo tem um custo real (driver
-        de áudio), grande o bastante pra criar uma lacuna onde o Sofos
-        simplesmente não gravava nada, e uma fala bem nessa hora se
-        perdia. Se o device cair (ex: fone USB desconectado), a thread
-        tenta reabrir sozinha em vez de morrer de vez.
+        Esta thread só TRANSCREVE: quem lê o microfone, sem nunca parar, é
+        o escuta_continua.Captador, que entrega os trechos de fala numa
+        fila (ver o porquê lá — antes, transcrever deixava o Sofos surdo).
+        Enquanto mutado (alternar_mudo) ou com o Sofos falando + a janela
+        curta depois (VOZ_POS_FALA_MUDO_SEGUNDOS), o captador descarta o
+        áudio — evita ele se auto-ouvir pelo próprio eco.
 
-        Roda a vida inteira do processo numa thread própria. Pausa DE
-        VERDADE (stop() nativo do PortAudio via voz.pausar_stream, não só
-        parar de ler — ver comentário lá do porquê) enquanto o usuário
-        mutou pelo botão do mic (alternar_mudo) ou enquanto o Sofos tá com
-        áudio saindo pelas caixas de som + uma janela curta depois
-        (VOZ_POS_FALA_MUDO_SEGUNDOS) — evita ele se auto-ouvir pelo
-        próprio eco (ver _callback_estado_fala)."""
+        Cada trecho fora da janela de graça é conferido primeiro no modo
+        rápido do Whisper, e só o que tem "Sofos" é transcrito de novo com
+        qualidade normal — ver _transcrever_trecho."""
         try:
+            import escuta_continua
             import voz
         except ImportError:
             self._print_console("[voz] escuta contínua desligada: instale faster-whisper e sounddevice.")
             return
 
+        captador = escuta_continua.Captador(
+            pausado=lambda: (
+                self._voz_mutado
+                or voz.esta_falando_ou_pendente()
+                or time.monotonic() < self._voz_muda_ate
+            ),
+            parar=self._parar_escuta,
+            ao_erro=self._print_console,
+        )
+        self._captador = captador
+        captador.iniciar()
+        threading.Thread(target=self._mostrar_nivel_mic, args=(captador,), daemon=True).start()
+
         grace_ate = 0.0
-        while True:
-            if self._parar_escuta.is_set():
-                return
-            try:
-                with voz.stream_continuo() as stream:
-                    while True:
-                        # Checado ANTES de qualquer coisa envolvendo o
-                        # stream — sair por aqui (dentro do "with") fecha
-                        # o PortAudio de forma limpa antes de fechar()
-                        # destruir a janela/derrubar o processo (ver
-                        # comentário em __init__ e em fechar()).
-                        if self._parar_escuta.is_set():
-                            return
+        try:
+            while not self._parar_escuta.is_set():
+                try:
+                    trecho_audio = captador.fila.get(timeout=0.3)
+                except queue.Empty:
+                    continue
+                if self._voz_mutado:
+                    continue
 
-                        if (
-                            self._voz_mutado
-                            or voz.esta_falando_ou_pendente()
-                            or time.monotonic() < self._voz_muda_ate
-                        ):
-                            voz.pausar_stream(stream)
-                            time.sleep(0.3)
-                            continue
+                em_graca = trecho_audio.inicio < grace_ate
+                # Conversa de fundo que ficou pra trás enquanto o Whisper
+                # estava ocupado: transcrever o passado agora só atrasaria
+                # o que está sendo dito agora.
+                if not em_graca and time.monotonic() - trecho_audio.fim > ESCUTA_ATRASO_MAXIMO:
+                    continue
 
-                        voz.retomar_stream(stream)
-                        try:
-                            texto = voz.ouvir_continuo_do_stream(stream, espera_maxima=ESCUTA_CONTINUA_JANELA)
-                        except Exception as e:
-                            self._print_console(f"[voz] erro lendo a escuta contínua: {e}")
-                            time.sleep(1)
-                            continue
+                try:
+                    texto = self._transcrever_trecho(voz, trecho_audio, em_graca)
+                except Exception as e:
+                    self._print_console(f"[voz] erro transcrevendo: {e}")
+                    continue
+                if not texto:
+                    continue
 
-                        if not texto or self._voz_mutado or voz.esta_falando_ou_pendente():
-                            continue  # nada dito, ou mutou/começou a falar durante a gravação
+                trecho = palavra_ativacao.achar(texto)
+                if trecho:
+                    inicio, fim = trecho
+                    resto = (texto[:inicio] + " " + texto[fim:]).strip(" ,.")
+                elif em_graca:
+                    resto = texto.strip()
+                else:
+                    continue  # _transcrever_trecho já deixou registrado no console
 
-                        agora = time.monotonic()
-                        trecho = palavra_ativacao.achar(texto)
-                        if trecho:
-                            inicio, fim = trecho
-                            resto = (texto[:inicio] + " " + texto[fim:]).strip(" ,.")
-                        elif agora < grace_ate:
-                            resto = texto.strip()
-                        else:
-                            # Ninguém disse "Sofos" — não era pra gente. Fica no
-                            # console (só nele) pra dar pra ver como o Whisper
-                            # escreveu um chamado que não foi reconhecido e
-                            # ensinar a grafia nova em palavra_ativacao.py.
-                            self._print_console(f"  (ouvido, sem chamar o Sofos: {texto.strip()})")
-                            continue
+                grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
+                if not resto:
+                    # Só disse "Sofos" sozinho — confirma em voz que está
+                    # ouvindo (pedido do Pedro: sem isso ficava em silêncio
+                    # total e não dava pra saber se funcionou) e mantém a
+                    # janela de graça aberta pro pedido vir a seguir, sem
+                    # repetir a palavra de ativação.
+                    self.estado.definir(Estado.LISTENING)
+                    self._mostrar("sistema", "Sofos: Estou ouvindo...\n\n")
+                    if VOZ_ATIVADA:
+                        voz.falar("Estou ouvindo.")
+                    continue
 
-                        grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
-                        if not resto:
-                            # Só disse "Sofos" sozinho — confirma em voz que
-                            # está ouvindo (pedido do Pedro: sem isso ficava
-                            # em silêncio total e não dava pra saber se
-                            # funcionou) e mantém a janela de graça aberta
-                            # pro pedido vir a seguir, sem repetir a palavra
-                            # de ativação — a próxima gravação já usa a
-                            # detecção de silêncio de sempre (ver
-                            # voz.ouvir_continuo_do_stream) pra só parar
-                            # quando o Pedro parar de falar.
-                            self._mostrar("sistema", "Sofos: Estou ouvindo...\n\n")
-                            if VOZ_ATIVADA:
-                                voz.falar("Estou ouvindo.")
-                            continue
+                self._mostrar("destaque", f"Você (voz): {resto}\n")
+                self._talvez_saudar_retorno()
+                self._desabilitar_botoes()
+                try:
+                    self._processar_texto_interno(resto)
+                except Exception as e:
+                    self._mostrar("erro", f"Erro de voz: {e}\n\n")
+                    self._print_console(f"[voz] erro ao processar comando: {e}")
+                finally:
+                    self._habilitar_botoes()
+                    # Refaz a janela de graça a partir de quando a resposta
+                    # terminou de ser processada, não de quando o áudio
+                    # começou — senão um comando longo de processar poderia
+                    # sair da janela de graça antes mesmo de terminar.
+                    grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
+        finally:
+            # Espera o captador fechar o microfone de forma limpa (ver
+            # fechar()) antes desta thread acabar.
+            captador.esperar_fim(1.5)
 
-                        self._mostrar("destaque", f"Você (voz): {resto}\n")
-                        self._talvez_saudar_retorno()
-                        self._desabilitar_botoes()
-                        try:
-                            self._processar_texto_interno(resto)
-                        except Exception as e:
-                            self._mostrar("erro", f"Erro de voz: {e}\n\n")
-                            self._print_console(f"[voz] erro ao processar comando: {e}")
-                        finally:
-                            self._habilitar_botoes()
-                            # Refaz a janela de graça a partir de quando a
-                            # resposta terminou de ser processada, não de
-                            # quando o áudio começou — senão um comando
-                            # longo de processar poderia sair da janela de
-                            # graça antes mesmo de terminar.
-                            grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
-            except Exception as e:
-                self._print_console(f"[voz] microfone da escuta contínua caiu, tentando reabrir: {e}")
-                time.sleep(2)
+    def _transcrever_trecho(self, voz, trecho, em_graca: bool) -> str | None:
+        """Texto do trecho, ou None se não era pra gente.
+
+        Na janela de graça, transcreve direto no modo normal (é
+        continuação de um pedido). Fora dela, confere o trecho inteiro no
+        modo rápido atrás do "Sofos" — inteiro, não só o começo: o Whisper
+        trabalha em blocos de 30 s, então 3 s ou 16 s de áudio custam quase
+        o mesmo (medido: ~1,5 s x ~2 s), e conferir só o começo perderia um
+        "Sofos" emendado no meio da fala de outra pessoa. Achou o nome:
+        transcreve de novo no modo normal, pro pedido sair com qualidade."""
+        if em_graca:
+            return voz.transcrever(trecho.audio)
+
+        visto = voz.transcrever(trecho.audio, rapido=True, registrar=False)
+        if palavra_ativacao.achar(visto):
+            return voz.transcrever(trecho.audio)
+
+        if visto.strip():
+            # Fica no console (só nele) pra dar pra ver como o Whisper
+            # escreveu um chamado que não foi reconhecido e ensinar a
+            # grafia nova em palavra_ativacao.py.
+            self._print_console(f"  (ouvido, sem chamar o Sofos: {visto.strip()})")
+        return None
+
+    def _mostrar_nivel_mic(self, captador):
+        """Faz o botão do microfone pulsar com o volume que está chegando —
+        dá pra ver na hora se o Sofos está ouvindo, sem abrir o console.
+        Thread à parte de propósito: o evaluate_js espera a página
+        responder, e o captador não pode parar de ler o microfone por
+        causa disso."""
+        ultimo = -1.0
+        while not self._parar_escuta.is_set():
+            nivel = 0.0 if self._voz_mutado else round(captador.nivel, 2)
+            if abs(nivel - ultimo) >= 0.03:
+                self._js_call("sofosSetNivelMic", nivel)
+                ultimo = nivel
+            time.sleep(0.12)
 
     def _processar_texto_interno(self, texto: str):
         """

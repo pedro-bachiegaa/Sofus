@@ -191,7 +191,7 @@ def _ler_ate_silencio(stream, duracao_maxima: float = None, espera_maxima: float
     `espera_maxima` — quanto tempo esperar a fala COMEÇAR antes de
     desistir (nenhum chunk acima do limiar ainda). Usado pela escuta
     contínua pra não ficar "gravando" por 30s inteiros só ouvindo
-    silêncio (ver ouvir_continuo_do_stream). Se não passado, usa o mesmo
+    silêncio (ver ouvir_continuo). Se não passado, usa o mesmo
     valor de `duracao_maxima` — comportamento antigo do push-to-talk,
     onde as duas travas eram uma coisa só.
 
@@ -207,7 +207,7 @@ def _ler_ate_silencio(stream, duracao_maxima: float = None, espera_maxima: float
 
     Devolve (audio, houve_fala) — quem chama decide se vale a pena
     transcrever um trecho onde `houve_fala` nunca ficou True (ver
-    ouvir_continuo/ouvir_continuo_do_stream, que pulam o Whisper nesse
+    ouvir_continuo, que pulam o Whisper nesse
     caso).
     """
     duracao_chunk = 0.5
@@ -251,42 +251,32 @@ def _gravar_ate_silencio(duracao_maxima: float = None, espera_maxima: float = No
     """Abre o mic, grava até silêncio (ver _ler_ate_silencio) e fecha —
     usado pelo push-to-talk (gravar_audio/ouvir), onde abrir/fechar o
     device uma vez por chamada não tem problema. A escuta contínua NÃO
-    usa isso — usa stream_continuo()/ouvir_continuo_do_stream, que mantêm
+    usa isso — usa stream_continuo() + escuta_continua.Captador, que mantêm
     o device aberto entre um ciclo e outro (ver motivo lá)."""
     _log("  🎤 Ouvindo... (fale seu comando)")
     with sd.InputStream(samplerate=TAXA_AMOSTRAGEM, channels=1, dtype="int16") as stream:
         return _ler_ate_silencio(stream, duracao_maxima, espera_maxima)
 
 
-def transcrever(audio: np.ndarray) -> str:
+def transcrever(audio: np.ndarray, rapido: bool = False, registrar: bool = True) -> str:
     """
-    Converte áudio (numpy array) em texto usando Whisper.
+    Converte áudio (numpy float32, -1..1, 16 kHz) em texto usando Whisper.
 
-    Parâmetros:
-        audio → array de áudio gravado pelo gravar_audio()
+    `rapido=True`: beam_size=1 (busca gulosa) — bem mais rápido e um
+    pouco menos preciso. Usado pela escuta contínua só pra conferir se
+    o começo de um trecho tem "Sofos"; o pedido em si é transcrito no
+    modo normal (ver widget.py, _loop_escuta_continua).
 
-    Retorna:
-        Texto transcrito como string
+    O faster-whisper aceita o array direto — antes isso passava por um
+    .wav temporário em disco a cada trecho.
     """
     modelo = _obter_modelo()
-
-    # Salva o áudio em um arquivo .wav temporário
-    # (o Whisper precisa de um arquivo, não aceita array direto)
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-        nome_arquivo = f.name
-        # Converte float32 (-1.0 a 1.0) para int16 (-32768 a 32767)
-        audio_int16 = (audio * 32768).astype(np.int16)
-        wavfile.write(f.name, TAXA_AMOSTRAGEM, audio_int16)
-
-    try:
-        # Transcreve! language="pt" força português
-        segmentos, _ = modelo.transcribe(nome_arquivo, language="pt")
-        texto = " ".join(s.text for s in segmentos).strip()
-    finally:
-        # Sempre deleta o arquivo temporário
-        os.unlink(nome_arquivo)
-
-    _log(f"  ✓ Você disse: '{texto}'")
+    segmentos, _ = modelo.transcribe(
+        audio.astype(np.float32, copy=False), language="pt", beam_size=1 if rapido else 5,
+    )
+    texto = " ".join(s.text for s in segmentos).strip()
+    if registrar:
+        _log(f"  ✓ Você disse: '{texto}'")
     return texto
 
 
@@ -340,60 +330,14 @@ def ouvir_continuo(espera_maxima: float = 6.0, duracao_maxima: float = None) -> 
 @contextlib.contextmanager
 def stream_continuo():
     """Abre o microfone UMA VEZ e mantém aberto pra escuta contínua (ver
-    widget.py _loop_escuta_continua) — passe o `stream` devolvido pra
-    ouvir_continuo_do_stream em cada ciclo, em vez de abrir/fechar o
-    device a cada chamada (era isso que ouvir_continuo/_gravar_ate_silencio
-    faziam antes). Visto ao vivo: abrir o device de novo a cada ciclo tem
+    escuta_continua.Captador, que lê dele sem parar), em vez de
+    abrir/fechar o device a cada leitura (era isso que
+    ouvir_continuo/_gravar_ate_silencio faziam antes). Visto ao vivo: abrir o device de novo a cada ciclo tem
     um custo real (inicialização do driver de áudio) — o suficiente pra
     criar uma lacuna real em que o Sofos simplesmente não estava gravando
     nada, e o usuário falando bem nessa hora não era captado."""
     with sd.InputStream(samplerate=TAXA_AMOSTRAGEM, channels=1, dtype="int16") as stream:
         yield stream
-
-
-def ouvir_continuo_do_stream(stream, espera_maxima: float = 6.0, duracao_maxima: float = None) -> str:
-    """Igual ouvir_continuo, mas lê de um stream já aberto (ver
-    stream_continuo) em vez de abrir/fechar o device a cada chamada —
-    essa é a versão que a escuta contínua usa de verdade."""
-    _log("  🎤 Ouvindo... (fale seu comando)")
-    audio, houve_fala = _ler_ate_silencio(stream, duracao_maxima=duracao_maxima, espera_maxima=espera_maxima)
-    if not houve_fala:
-        return ""
-    return transcrever(audio)
-
-
-def pausar_stream(stream) -> None:
-    """Para a captura de verdade (stop() nativo do PortAudio) enquanto a
-    escuta contínua está pausada (mutado, ou o Sofos falando/prestes a
-    falar — ver widget.py). Idempotente: só chama stop() se a stream
-    ainda estiver ativa, seguro de chamar repetidamente a cada ciclo do
-    loop de pausa.
-
-    Substituiu uma versão anterior (descartar_audio_pendente) que, em vez
-    de parar a stream, ficava chamando read_available/read() em loop só
-    pra descartar o que acumulava — bateu num crash real ao vivo (Windows
-    Event Viewer confirmou access violation dentro de
-    libportaudio64bit.dll, o backend nativo do sounddevice) depois de
-    vários ciclos de pausa/retomada. stop()/start() é o mecanismo que o
-    PortAudio realmente espera pra pausar — sem gerar backlog nenhum pra
-    descartar depois (a captura simplesmente não acontece enquanto
-    parada), e sem o polling agressivo que aparentava estar por trás do
-    crash."""
-    try:
-        if stream.active:
-            stream.stop()
-    except Exception:
-        pass
-
-
-def retomar_stream(stream) -> None:
-    """Contraparte de pausar_stream — idempotente: só chama start() se a
-    stream estiver mesmo parada."""
-    try:
-        if stream.stopped:
-            stream.start()
-    except Exception:
-        pass
 
 
 # ── Funções de saída (TTS) ────────────────────────────────

@@ -351,6 +351,14 @@ canvas#core-canvas {
   border-color: rgba(255, 96, 96, 0.7);
   color: rgba(255, 96, 96, 0.9);
 }
+/* Volume que está chegando no microfone, ao vivo (--nivel 0..1, vem de
+   widget.py _mostrar_nivel_mic): pulsa com a sua voz — se pulsa, o Sofos
+   está ouvindo. */
+.icon-btn.mic:not(.muted) {
+  box-shadow: 0 0 calc(var(--nivel, 0) * 16px) calc(var(--nivel, 0) * 3px) rgba(255, 171, 61, 0.55);
+  border-color: rgba(255, 171, 61, calc(0.35 + var(--nivel, 0) * 0.65));
+  transition: box-shadow 0.1s linear, border-color 0.1s linear, background 0.2s ease, color 0.2s ease, transform 0.15s ease;
+}
 
 .quick-row {
   display: flex;
