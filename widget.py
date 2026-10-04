@@ -21,6 +21,14 @@
 #  caminho contrário, Python -> página).
 # ============================================================
 
+import time as _time_boot
+_INICIO_BOOT = _time_boot.perf_counter()  # medir quanto o widget leva pra abrir (ver _marcar_boot)
+
+
+def _marcar_boot(etapa: str) -> None:
+    """Marca no console quanto tempo a abertura levou até cada etapa."""
+    print(f"[boot] {_time_boot.perf_counter() - _INICIO_BOOT:5.1f}s  {etapa}", flush=True)
+
 import json
 import os
 import re
@@ -840,6 +848,7 @@ class JanelaFlutuante:
         # (_atualizar_status, fala), observado pela interface: o núcleo do
         # widget e o mascote (_ao_mudar_estado).
         self.estado = GerenciadorEstado()
+        _marcar_boot("inicialização (banco, contexto, voz)")
 
         largura_tela = win32api.GetSystemMetrics(0)  # SM_CXSCREEN
         pos_x = largura_tela - LARGURA_JANELA - MARGEM_TELA
@@ -869,6 +878,7 @@ class JanelaFlutuante:
             ao_fechar=self.fechar,
         )
         self.mascote.iniciar()
+        _marcar_boot("janela e mascote criados")
         self.estado.observar(self._ao_mudar_estado)
         threading.Thread(target=self._esperar_pedido_de_mostrar, daemon=True).start()
         threading.Thread(target=self._observar_chat_mobile, daemon=True).start()
@@ -959,8 +969,16 @@ class JanelaFlutuante:
     def _js(self, expressao: str):
         """Roda uma expressão JS na página. Silencioso se a janela ainda
         não carregou (ex: chamada muito cedo) — não é motivo pra travar
-        uma thread de trabalho por causa de um efeito visual perdido."""
-        if not self.window:
+        uma thread de trabalho por causa de um efeito visual perdido.
+
+        Checa _pagina_pronta e não só self.window: o evaluate_js do
+        pywebview ESPERA a página carregar (até 20 s) antes de desistir.
+        Chamado antes do webview.start() — o observador de estado é
+        chamado na hora em que se registra, no __init__ — travava a thread
+        principal 20 s e o widget só aparecia depois disso (visto ao
+        vivo: "página carregada" em 23 s). O estado de antes da página
+        carregar é sincronizado em pronto()."""
+        if not self.window or not self._pagina_pronta:
             return
         try:
             self.window.evaluate_js(expressao)
@@ -977,6 +995,10 @@ class JanelaFlutuante:
         """main.js chama isso assim que a página carrega — evita a
         janela de corrida de tentar falar com a página antes dela existir."""
         self._pagina_pronta = True
+        _marcar_boot("página carregada (widget visível)")
+        # Estado que mudou antes da página existir (ex: já ouvindo) — o
+        # _js ignorava tudo até aqui.
+        self._ao_mudar_estado(self.estado.atual, "")
         # Sem mais boas-vindas na tela (era "Sofos iniciado. Olá!" etc,
         # ficava parecendo terminal de chat) — só no console, pra quem
         # tá de olho no terminal onde o Sofos foi iniciado.
@@ -3172,6 +3194,7 @@ def _ja_tem_instancia_rodando() -> bool:
 
 
 def iniciar():
+    _marcar_boot("imports")
     if _ja_tem_instancia_rodando():
         # Em vez de avisar "já está aberto", traz a janela que já roda pra
         # frente (pode estar minimizada no mascote, ou com o mascote oculto).
