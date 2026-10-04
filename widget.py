@@ -44,11 +44,14 @@ import clique
 import agente
 import context_manager
 import groq_client
+import mascote
 import permissions
 import personality
+import preferencias_interface
 import reference_resolver
 import rotina
 import tools_registry
+from estado_sofos import Estado, GerenciadorEstado
 from consciencia import bloco_arquitetura, eh_pergunta_sobre_si
 from banco import eh_pergunta_sobre_dados, resolver_pergunta_dados
 from db import get_all_messages, init_db
@@ -747,6 +750,18 @@ class _PonteJS:
     def reiniciar_servidor(self):
         return self._janela.reiniciar_servidor()
 
+    def minimizar(self):
+        return self._janela.minimizar()
+
+    def obter_preferencias(self):
+        return self._janela.obter_preferencias()
+
+    def definir_widget_sempre_no_topo(self, valor):
+        return self._janela.definir_widget_sempre_no_topo(valor)
+
+    def definir_mascote_sempre_no_topo(self, valor):
+        return self._janela.definir_mascote_sempre_no_topo(valor)
+
 
 class JanelaFlutuante:
     """Dona de toda a lógica do Sofos. Ver _PonteJS logo acima — é ela,
@@ -821,6 +836,11 @@ class JanelaFlutuante:
             self._thread_escuta_continua = threading.Thread(target=self._loop_escuta_continua, daemon=True)
             self._thread_escuta_continua.start()
 
+        # Estado do agente (estado_sofos.py) — produzido aqui
+        # (_atualizar_status, fala), observado pela interface: o núcleo do
+        # widget e o mascote (_ao_mudar_estado).
+        self.estado = GerenciadorEstado()
+
         largura_tela = win32api.GetSystemMetrics(0)  # SM_CXSCREEN
         pos_x = largura_tela - LARGURA_JANELA - MARGEM_TELA
         self.window = webview.create_window(
@@ -832,7 +852,8 @@ class JanelaFlutuante:
             y=MARGEM_TELA,
             frameless=True,
             easy_drag=False,  # a barra de título já arrasta via CSS (-webkit-app-region: drag)
-            on_top=True,
+            # Era sempre True; virou opção (painel de configurações).
+            on_top=preferencias_interface.carregar()["widget_sempre_no_topo"],
             # transparent=True tirado de propósito: testado ao vivo, deixava
             # a janela INTEIRA "clique-através" (nem texto dava pra digitar,
             # teclado travava o app) — no Windows isso normalmente sai como
@@ -841,6 +862,15 @@ class JanelaFlutuante:
             # enquanto — funcionar é mais importante que arredondar.
             js_api=_PonteJS(self),
         )
+        # Capivara que aparece no lugar do widget quando ele é minimizado.
+        self.mascote = mascote.Mascote(
+            ao_abrir=self.restaurar,
+            ao_configurar=self._abrir_configuracoes,
+            ao_fechar=self.fechar,
+        )
+        self.mascote.iniciar()
+        self.estado.observar(self._ao_mudar_estado)
+        threading.Thread(target=self._esperar_pedido_de_mostrar, daemon=True).start()
         threading.Thread(target=self._observar_chat_mobile, daemon=True).start()
         threading.Thread(target=self._checar_lembretes, daemon=True).start()
         iniciar_arduino()
@@ -864,9 +894,65 @@ class JanelaFlutuante:
             # ver VOZ_POS_FALA_MUDO_SEGUNDOS acima.
             self._voz_muda_ate = time.monotonic() + VOZ_POS_FALA_MUDO_SEGUNDOS
         if falando:
-            self._js("sofosStartAmp(); sofosSetState('falando');")
+            self._js("sofosStartAmp();")
+            self.estado.definir(Estado.SPEAKING)
         else:
-            self._js("sofosStopAmp(); sofosSetState('idle');")
+            self._js("sofosStopAmp();")
+            if self.estado.atual is Estado.SPEAKING:
+                self.estado.definir(Estado.IDLE)
+
+    # ── Interface observando o estado (estado_sofos.py) ─────
+
+    def _ao_mudar_estado(self, estado: Estado, detalhe: str):
+        """Única tradução estado -> interface. O núcleo do widget mantém
+        os mesmos 4 visuais de sempre (idle/ouvindo/falando/processando);
+        o mascote tem um sprite pra cada estado."""
+        self.mascote.definir_estado(estado.value)
+        if estado is Estado.LISTENING:
+            self._js_call("sofosSetState", "ouvindo")
+        elif estado is Estado.SPEAKING:
+            self._js_call("sofosSetState", "falando")
+        elif estado in (Estado.IDLE, Estado.SUCCESS, Estado.SLEEPING):
+            self._js_call("sofosSetState", "idle")
+        else:
+            self._js_call("sofosSetState", "processando", detalhe)
+
+    # ── Minimizar pro mascote / voltar ──────────────────────
+
+    def minimizar(self):
+        self.window.hide()
+        self.mascote.mostrar()
+
+    def restaurar(self):
+        self.mascote.ocultar()
+        self.window.show()
+
+    def _abrir_configuracoes(self):
+        self.restaurar()
+        self._js("sofosAbrirConfiguracoes()")
+
+    def obter_preferencias(self):
+        return {
+            "widget_sempre_no_topo": self.window.on_top,
+            "mascote_sempre_no_topo": self.mascote.sempre_no_topo,
+        }
+
+    def definir_widget_sempre_no_topo(self, valor):
+        self.window.on_top = bool(valor)
+        preferencias_interface.salvar(widget_sempre_no_topo=bool(valor))
+
+    def definir_mascote_sempre_no_topo(self, valor):
+        self.mascote.definir_sempre_no_topo(bool(valor))
+
+    def _esperar_pedido_de_mostrar(self):
+        """Abrir o Sofos de novo (atalho/.bat) enquanto ele já roda —
+        ex: depois de "Ocultar mascote" no menu, quando nada dele fica
+        visível — traz a janela de volta em vez de só avisar que já está
+        aberto (ver iniciar())."""
+        evento = win32event.CreateEvent(None, False, False, _EVENTO_MOSTRAR)
+        while True:
+            win32event.WaitForSingleObject(evento, win32event.INFINITE)
+            self.restaurar()
 
     # ── Ponte Python -> página ──────────────────────────────
 
@@ -933,6 +1019,7 @@ class JanelaFlutuante:
         texto = (texto or "").strip()
         if not texto:
             return
+        self.estado.acordar()  # pela voz, o "🎤" da palavra de ativação já acorda
         self._talvez_saudar_retorno()
         self._processar_texto(texto)
 
@@ -989,6 +1076,7 @@ class JanelaFlutuante:
         self._parar_escuta.set()
         if self._thread_escuta_continua is not None:
             self._thread_escuta_continua.join(timeout=2)
+        self.mascote.encerrar()
         if self.window:
             self.window.destroy()
         # os._exit não dá flush no stdout sozinho (ao contrário de um
@@ -3050,12 +3138,9 @@ class JanelaFlutuante:
 
     def _atualizar_status(self, texto: str):
         self._print_console(f"[status] {texto}")
-        if texto == "Pronto.":
-            self._js_call("sofosSetState", "idle")
-        elif texto.startswith("🎤"):
-            self._js_call("sofosSetState", "ouvindo")
-        else:
-            self._js_call("sofosSetState", "processando", texto)
+        # Quem desenha (núcleo e mascote) observa o estado — ver
+        # _ao_mudar_estado e estado_sofos.estado_do_status.
+        self.estado.definir_por_status(texto)
 
     def _desabilitar_botoes(self):
         self._tarefa_em_andamento = True
@@ -3073,6 +3158,10 @@ class JanelaFlutuante:
 # precisa ficar vivo até o processo terminar, então fica como variável de
 # módulo em vez de local — se sair de escopo, o Python libera o mutex.
 _MUTEX_NAME = "SofosWidgetSingleInstance"
+# Segunda instância sinaliza esse evento pra primeira reaparecer (ver
+# JanelaFlutuante._esperar_pedido_de_mostrar) — com o widget minimizado e
+# o mascote oculto, abrir o Sofos de novo é o jeito de trazê-lo de volta.
+_EVENTO_MOSTRAR = "SofosWidgetMostrar"
 _mutex_handle = None
 
 
@@ -3084,15 +3173,13 @@ def _ja_tem_instancia_rodando() -> bool:
 
 def iniciar():
     if _ja_tem_instancia_rodando():
-        # win32api.MessageBox em vez de tkinter.messagebox — não sobrou
-        # nenhuma outra dependência do Tkinter nesse arquivo, não faz
-        # sentido importar o módulo inteiro só por causa desse aviso raro.
-        win32api.MessageBox(
-            0,
-            "O widget do Sofos já está aberto — não vou abrir uma segunda janela.",
-            "Sofos",
-            0x30,  # MB_ICONWARNING
-        )
+        # Em vez de avisar "já está aberto", traz a janela que já roda pra
+        # frente (pode estar minimizada no mascote, ou com o mascote oculto).
+        try:
+            evento = win32event.OpenEvent(win32event.EVENT_MODIFY_STATE, False, _EVENTO_MOSTRAR)
+            win32event.SetEvent(evento)
+        except Exception:
+            win32api.MessageBox(0, "O Sofos já está aberto.", "Sofos", 0x40)  # MB_ICONINFORMATION
         return
     JanelaFlutuante().rodar()
 

@@ -14,6 +14,8 @@
       </div>
       <div class="tb-right">
         <div class="tb-state"><span class="dot"></span><span id="tb-state-text">Online</span></div>
+        <button class="tb-close" id="tb-config" title="Configurações">⚙</button>
+        <button class="tb-close" id="tb-minimizar" title="Minimizar (vira o mascote)">–</button>
         <button class="tb-close" id="tb-close" title="Fechar">×</button>
       </div>
     </div>
@@ -60,6 +62,24 @@
         <button type="button" class="quick-action" id="qa-servidor" title="Reiniciar servidor remoto">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 0 1 15.5-6.3L21 8M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.3L3 16M3 21v-5h5"/></svg>
         </button>
+      </div>
+    </div>
+
+    <div class="history-panel" id="config-panel" hidden>
+      <div class="history-head">
+        <span>CONFIGURAÇÕES</span>
+        <button type="button" id="config-close" title="Fechar configurações">×</button>
+      </div>
+      <div class="config-body">
+        <label class="config-opcao">
+          <input type="checkbox" id="cfg-widget-topo" />
+          <span>Janela sempre no topo</span>
+        </label>
+        <label class="config-opcao">
+          <input type="checkbox" id="cfg-mascote-topo" />
+          <span>Mascote sempre no topo</span>
+        </label>
+        <p class="config-dica">Minimizar (–) troca a janela pela capivara. Clique nela pra voltar, arraste pra mudar de lugar, botão direito pro menu.</p>
       </div>
     </div>
 

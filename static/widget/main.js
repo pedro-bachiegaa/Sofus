@@ -136,6 +136,7 @@ document.getElementById('qa-limpar').addEventListener('click', () => {
 document.getElementById('qa-historico').addEventListener('click', () => {
   historyPanel.hidden = !historyPanel.hidden;
   if (!historyPanel.hidden) {
+    document.getElementById('config-panel').hidden = true;
     dominoPanel.hidden = true;
     stopDominoStream();
     cartasPanel.hidden = true;
@@ -355,6 +356,39 @@ cartasLerBtn.addEventListener('click', async () => {
 document.getElementById('tb-close').addEventListener('click', () => {
   window.pywebview.api.fechar();
 });
+
+// ── minimizar (vira o mascote, ver mascote.py) e configurações ──
+document.getElementById('tb-minimizar').addEventListener('click', () => {
+  window.pywebview.api.minimizar();
+});
+
+const configPanel = document.getElementById('config-panel');
+const cfgWidgetTopo = document.getElementById('cfg-widget-topo');
+const cfgMascoteTopo = document.getElementById('cfg-mascote-topo');
+
+async function abrirConfiguracoes() {
+  const prefs = await window.pywebview.api.obter_preferencias();
+  cfgWidgetTopo.checked = prefs.widget_sempre_no_topo;
+  cfgMascoteTopo.checked = prefs.mascote_sempre_no_topo;
+  historyPanel.hidden = true;
+  configPanel.hidden = false;
+}
+
+document.getElementById('tb-config').addEventListener('click', () => {
+  if (configPanel.hidden) abrirConfiguracoes();
+  else configPanel.hidden = true;
+});
+document.getElementById('config-close').addEventListener('click', () => {
+  configPanel.hidden = true;
+});
+cfgWidgetTopo.addEventListener('change', () => {
+  window.pywebview.api.definir_widget_sempre_no_topo(cfgWidgetTopo.checked);
+});
+cfgMascoteTopo.addEventListener('change', () => {
+  window.pywebview.api.definir_mascote_sempre_no_topo(cfgMascoteTopo.checked);
+});
+
+window.sofosAbrirConfiguracoes = abrirConfiguracoes;
 
 document.getElementById('qa-servidor').addEventListener('click', () => {
   window.pywebview.api.reiniciar_servidor();

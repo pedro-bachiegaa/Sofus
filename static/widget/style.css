@@ -556,3 +556,30 @@ canvas#core-canvas {
 .history-entry.sucesso { color: #4ad080; }
 .history-entry.codigo { color: #7bb8ff; font-family: var(--font-mono); font-size: 0.8rem; }
 .history-entry.normal { color: var(--text); }
+
+/* ── configurações (mesmo painel do histórico, ver .history-panel) ── */
+
+.tb-right .tb-close + .tb-close { margin-left: -6px; }
+
+.config-body {
+  flex: 1;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.config-opcao {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.config-opcao input { accent-color: var(--amber); width: 15px; height: 15px; cursor: pointer; }
+.config-dica {
+  margin: 6px 0 0;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
