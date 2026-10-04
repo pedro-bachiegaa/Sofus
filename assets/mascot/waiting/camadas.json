@@ -1,0 +1,50 @@
+{
+  "largura": 223,
+  "altura": 342,
+  "corpo": "corpo.png",
+  "enfeites": [
+    {
+      "arquivo": "deco_0.png",
+      "x": 128,
+      "y": 23,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    },
+    {
+      "arquivo": "deco_1.png",
+      "x": 176,
+      "y": 95,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    },
+    {
+      "arquivo": "deco_2.png",
+      "x": 187,
+      "y": 118,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    },
+    {
+      "arquivo": "deco_3.png",
+      "x": 176,
+      "y": 23,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    },
+    {
+      "arquivo": "deco_4.png",
+      "x": 158,
+      "y": 4,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    },
+    {
+      "arquivo": "deco_5.png",
+      "x": 131,
+      "y": 3,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    }
+  ],
+  "corpo_olhos_fechados": "corpo_olhos_fechados.png"
+}

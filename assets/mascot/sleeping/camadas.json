@@ -1,0 +1,28 @@
+{
+  "largura": 282,
+  "altura": 270,
+  "corpo": "corpo.png",
+  "enfeites": [
+    {
+      "arquivo": "deco_0.png",
+      "x": 208,
+      "y": 3,
+      "tipo": "azul",
+      "animacao": "flutuar"
+    },
+    {
+      "arquivo": "deco_1.png",
+      "x": 180,
+      "y": 30,
+      "tipo": "azul",
+      "animacao": "flutuar"
+    },
+    {
+      "arquivo": "deco_2.png",
+      "x": 158,
+      "y": 55,
+      "tipo": "azul",
+      "animacao": "flutuar"
+    }
+  ]
+}

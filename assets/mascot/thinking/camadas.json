@@ -1,0 +1,15 @@
+{
+  "largura": 246,
+  "altura": 322,
+  "corpo": "corpo.png",
+  "enfeites": [
+    {
+      "arquivo": "deco_0.png",
+      "x": 132,
+      "y": 3,
+      "tipo": "branco",
+      "animacao": "pontos"
+    }
+  ],
+  "corpo_olhos_fechados": "corpo_olhos_fechados.png"
+}

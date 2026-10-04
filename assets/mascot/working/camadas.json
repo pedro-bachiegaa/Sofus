@@ -1,0 +1,22 @@
+{
+  "largura": 268,
+  "altura": 270,
+  "corpo": "corpo.png",
+  "enfeites": [
+    {
+      "arquivo": "deco_0.png",
+      "x": 222,
+      "y": 21,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    },
+    {
+      "arquivo": "deco_1.png",
+      "x": 209,
+      "y": 7,
+      "tipo": "amarelo",
+      "animacao": "piscar"
+    }
+  ],
+  "corpo_olhos_fechados": "corpo_olhos_fechados.png"
+}
