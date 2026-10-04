@@ -9,10 +9,29 @@
 #   PC principal (PowerShell comum):
 #       .\autostart\instalar_autostart.ps1
 #     Sobe ao fazer logon (sessão interativa — a webcam precisa disso).
+#
+#   PC principal, renovação do certificado do Tailscale (PowerShell comum):
+#       .\autostart\instalar_autostart.ps1 -Certificado
+#     Tarefa SofosCertificado: roda renovar_certificado.ps1 todo domingo
+#     (ou assim que o PC ligar, se estava desligado na hora).
 
-param([switch]$Notebook)
+param([switch]$Notebook, [switch]$Certificado)
 
 $ErrorActionPreference = 'Stop'
+
+if ($Certificado) {
+    $script = Join-Path $PSScriptRoot 'renovar_certificado.ps1'
+    $acaoCert = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+    $quem = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    $cfgCert = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+    Register-ScheduledTask -TaskName 'SofosCertificado' -Action $acaoCert -Principal $quem -Settings $cfgCert `
+        -Trigger (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 12:00) -Force | Out-Null
+    Start-ScheduledTask -TaskName 'SofosCertificado'
+    Write-Host "Tarefa SofosCertificado registrada e rodada. Log: $env:LOCALAPPDATA\Sofos\certificado.log"
+    return
+}
 $loop = Join-Path $PSScriptRoot 'servidor_loop.ps1'
 $acao = New-ScheduledTaskAction -Execute 'powershell.exe' `
     -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$loop`""
