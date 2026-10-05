@@ -40,6 +40,10 @@ $config = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -MultipleInstances IgnoreNew
 $usuario = "$env:USERDOMAIN\$env:USERNAME"
+# Vigia: se o loop morrer do nada (aconteceu em 04/10, sem linha no log),
+# a cada 5 min a tarefa tenta subir de novo — IgnoreNew faz isso não fazer
+# nada enquanto o loop estiver vivo.
+$vigia = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
 
 if ($Notebook) {
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -56,12 +60,12 @@ if ($Notebook) {
     $cred = Get-Credential -UserName $usuario -Message 'Senha desta conta do Windows (pra tarefa rodar sem login)'
     if (-not $cred) { throw 'Cancelado.' }
     Register-ScheduledTask -TaskName 'SofosServidor' -Action $acao -Settings $config `
-        -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+        -Trigger @((New-ScheduledTaskTrigger -AtStartup), $vigia) `
         -User $usuario -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Force | Out-Null
 } else {
     $principal = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName 'SofosServidor' -Action $acao -Settings $config `
-        -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $usuario) `
+        -Trigger @((New-ScheduledTaskTrigger -AtLogOn -User $usuario), $vigia) `
         -Principal $principal -Force | Out-Null
 }
 

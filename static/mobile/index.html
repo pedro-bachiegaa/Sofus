@@ -11,7 +11,7 @@
     href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/mobile/style.css?v=7" />
+  <link rel="stylesheet" href="/static/mobile/style.css?v=8" />
   <link rel="manifest" href="/static/mobile/manifest.json" />
   <link rel="apple-touch-icon" href="/static/mobile/icons/sofos-sphere-180.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -101,6 +101,22 @@
         <img id="camera-stream" alt="Câmera do quarto" hidden />
       </div>
 
+      <!-- Tela do vídeo do alarme: aberta pelo toque no push (?alarme=<id>),
+           sem botão de aba. Capivara = placeholder até o layout do Pedro. -->
+      <div id="alarme-view" hidden>
+        <div class="alarme-topo">
+          <p class="alarme-titulo">Movimento detectado</p>
+          <p id="alarme-quando" class="hint"></p>
+        </div>
+        <video id="alarme-video" controls playsinline preload="metadata" hidden></video>
+        <div id="alarme-espera" class="alarme-espera" hidden>
+          <img id="alarme-capivara" alt="" />
+          <p id="alarme-espera-texto"></p>
+          <button type="button" id="alarme-tentar" hidden>Tentar de novo</button>
+        </div>
+        <button type="button" id="alarme-voltar" class="alarme-voltar">Voltar</button>
+      </div>
+
       <div id="lembretes-view" hidden>
         <div id="lembretes-lista"></div>
       </div>
@@ -114,6 +130,6 @@
   </main>
 
   <script src="/static/shared/holo-core.js"></script>
-  <script src="/static/mobile/main.js?v=9"></script>
+  <script src="/static/mobile/main.js?v=12"></script>
 </body>
 </html>

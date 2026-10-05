@@ -8,11 +8,14 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import alarme
+import webcam
 import arduino
 from auth import create_session, init_auth_db, require_auth, verify_pin
 from config import OLLAMA_MODEL, TTS_PROVIDER, VAPID_PUBLIC_KEY
 from correio import enviar_arquivo_email
 from db import (
+    get_evento_alarme,
     confirmar_lembrete_mobile,
     count_memories,
     count_messages,
@@ -78,6 +81,9 @@ init_eventos_alarme_db()
 # e segurando a porta COM, esta thread fica só tentando reconectar sem
 # travar o servidor — a porta serial é exclusiva de quem abrir primeiro.
 arduino.iniciar()
+# Na máquina com o Arduino, alarme começa desarmado a cada início do
+# servidor (o estado agora fica no banco compartilhado — ver alarme.py).
+alarme.desarmar_ao_iniciar()
 # Só sobe na máquina com SOFOS_SERVIDOR_PRINCIPAL=true (o servidor sempre
 # ligado) — ver relogio.py.
 relogio.iniciar()
@@ -379,6 +385,92 @@ def webcam_stream(request: Request, _: None = Depends(require_auth)) -> Streamin
     return StreamingResponse(gerar_frames_mjpeg(captura, request), media_type=content_type_mjpeg())
 
 
+class ClipeAlarmeRequest(BaseModel):
+    nome_arquivo: str
+
+
+@app.post("/api/alarme/clipe")
+def alarme_clipe(request: ClipeAlarmeRequest, _: None = Depends(require_auth)) -> dict:
+    """O alarme dispara no notebook (onde fica o Arduino), mas a webcam do
+    quarto está nesta máquina: grava aqui e salva na pasta daqui
+    (webcam.pedir_clipe_remoto do outro lado). Bloqueia os ~15 s da
+    gravação — o FastAPI roda rota síncrona em thread própria."""
+    caminho = alarme.gravar_clipe_local(request.nome_arquivo)
+    if caminho is None:
+        raise HTTPException(status_code=503, detail="Não consegui gravar o clipe agora.")
+    return {"caminho": caminho}
+
+
+@app.get("/api/alarme/clipe/{nome_arquivo}")
+def alarme_clipe_arquivo(nome_arquivo: str, _: None = Depends(require_auth)) -> FileResponse:
+    """O clipe guardado nesta máquina (a da webcam) — o notebook repassa
+    pro celular (alarme_evento_video abaixo). FileResponse responde Range,
+    que o <video> do Safari exige."""
+    caminho = alarme.caminho_clipe_local(nome_arquivo)
+    if caminho is None:
+        raise HTTPException(status_code=404, detail="Clipe não encontrado.")
+    return FileResponse(caminho, media_type="video/mp4")
+
+
+def _evento_ou_404(evento_id: int) -> dict:
+    evento = get_evento_alarme(evento_id)
+    if evento is None:
+        raise HTTPException(status_code=404, detail="Evento do alarme não encontrado.")
+    return evento
+
+
+@app.get("/api/alarme/eventos/{evento_id}")
+def alarme_evento(evento_id: int, _: None = Depends(require_auth)) -> dict:
+    """Tela do vídeo no celular (toque no push do alarme): diz se o clipe
+    já está pronto, ainda gravando ou se não vai vir."""
+    evento = _evento_ou_404(evento_id)
+    return {"id": evento["id"], "detectado_em": evento["detectado_em"], "situacao": alarme.situacao_evento(evento)}
+
+
+_CABECALHOS_VIDEO = ("content-length", "content-range", "accept-ranges", "last-modified", "etag")
+
+
+@app.get("/api/alarme/eventos/{evento_id}/video", response_model=None)
+def alarme_evento_video(evento_id: int, request: Request, _: None = Depends(require_auth)) -> Response:
+    """O vídeo do evento pro <video> do celular (autenticado pelo cookie,
+    igual a câmera). O arquivo mora no PC da webcam: se não estiver aqui,
+    repassa de lá em streaming, junto com o Range."""
+    evento = _evento_ou_404(evento_id)
+    if not evento["video_path"]:
+        raise HTTPException(status_code=404, detail="Esse evento ainda não tem vídeo.")
+    nome = Path(evento["video_path"]).name
+    local = alarme.caminho_clipe_local(nome)
+    if local is not None:
+        return FileResponse(local, media_type="video/mp4")
+    if not webcam.SOFOS_WEBCAM_REMOTO_URL:
+        raise HTTPException(status_code=404, detail="Clipe não encontrado.")
+    resp = webcam.abrir_clipe_remoto(nome, request.headers.get("range"))
+    if resp is None:
+        raise HTTPException(status_code=503, detail="Não consegui buscar o vídeo no PC agora.")
+
+    def repassar():
+        try:
+            yield from resp.iter_content(64 * 1024)
+        finally:
+            resp.close()
+
+    cabecalhos = {k: v for k, v in resp.headers.items() if k.lower() in _CABECALHOS_VIDEO}
+    return StreamingResponse(repassar(), status_code=resp.status_code, headers=cabecalhos, media_type="video/mp4")
+
+
+# Capivaras da tela do vídeo do alarme (esperando / sem vídeo) — as mesmas
+# do mascote do desktop, até o Pedro desenhar o layout próprio dessa tela.
+_MASCOTE_MOBILE = {"esperando": "waiting", "sem-video": "confused"}
+
+
+@app.get("/mascote/{nome}.png")
+def mascote_png(nome: str) -> FileResponse:
+    pasta = _MASCOTE_MOBILE.get(nome)
+    if pasta is None:
+        raise HTTPException(status_code=404)
+    return FileResponse(Path("assets/mascot") / pasta / "0.png", media_type="image/png")
+
+
 @app.get("/api/webcam/frame")
 def webcam_frame(_: None = Depends(require_auth)) -> Response:
     """Um frame só (JPEG), pra aba Câmera do celular fazer polling em vez
@@ -389,6 +481,16 @@ def webcam_frame(_: None = Depends(require_auth)) -> Response:
     if jpeg is None:
         raise HTTPException(status_code=503, detail="Não consegui abrir a webcam do quarto agora.")
     return Response(content=jpeg, media_type="image/jpeg")
+
+
+@app.get("/api/webcam/ao-vivo")
+def webcam_ao_vivo(_: None = Depends(require_auth)) -> StreamingResponse:
+    """Aba Câmera do celular: quadros em sequência numa resposta só (ver
+    gerar_ao_vivo em webcam.py). No notebook, repassa a do PC."""
+    return StreamingResponse(
+        webcam.gerar_ao_vivo(), media_type="application/octet-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/webcam/domino-stream")

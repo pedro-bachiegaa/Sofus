@@ -185,6 +185,67 @@ def init_eventos_alarme_db() -> None:
     conn.close()
 
 
+# ── Sensor e alarme compartilhados entre as máquinas ─────────────────────
+# O Arduino fica no notebook, mas o PC (widget) e o celular também
+# perguntam "tem movimento?" e armam o alarme — e o estado morava só na
+# memória de quem abre a porta serial. Uma linha só em cada tabela.
+
+def init_sensor_alarme_db() -> None:
+    conn = get_connection()
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS sensor_estado (id INTEGER PRIMARY KEY CHECK (id = 1), "
+        "conectado INTEGER, sistema_ativo INTEGER, movimento INTEGER, "
+        "ultima_deteccao TEXT, atualizado_em TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS alarme_estado (id INTEGER PRIMARY KEY CHECK (id = 1), "
+        "armado INTEGER NOT NULL, alterado_em TEXT)"
+    )
+    conn.commit()
+    conn.close()
+
+
+def salvar_estado_sensor(conectado: bool, sistema_ativo, movimento, ultima_deteccao: str | None) -> None:
+    init_sensor_alarme_db()
+    def _int(v):
+        return None if v is None else int(bool(v))
+    conn = get_connection()
+    conn.execute(
+        "INSERT OR REPLACE INTO sensor_estado (id, conectado, sistema_ativo, movimento, ultima_deteccao, atualizado_em) "
+        "VALUES (1, ?, ?, ?, ?, ?)",
+        (int(conectado), _int(sistema_ativo), _int(movimento), ultima_deteccao, _now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def ler_estado_sensor() -> dict | None:
+    init_sensor_alarme_db()
+    conn = get_connection()
+    row = conn.execute("SELECT * FROM sensor_estado WHERE id = 1").fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def definir_alarme_armado(armado: bool) -> None:
+    init_sensor_alarme_db()
+    conn = get_connection()
+    conn.execute(
+        "INSERT OR REPLACE INTO alarme_estado (id, armado, alterado_em) VALUES (1, ?, ?)",
+        (int(armado), _now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def alarme_esta_armado() -> bool:
+    init_sensor_alarme_db()
+    conn = get_connection()
+    row = conn.execute("SELECT armado FROM alarme_estado WHERE id = 1").fetchone()
+    conn.close()
+    return bool(row and row["armado"])
+
+
 def registrar_evento_alarme(detectado_em: str) -> int:
     """Chamado assim que o alarme dispara (ver alarme.py), ANTES da
     gravação de 15s terminar — video_path começa NULL e só é preenchido
@@ -207,6 +268,16 @@ def atualizar_video_evento_alarme(evento_id: int, video_path: str) -> None:
     conn.execute("UPDATE eventos_alarme SET video_path = ? WHERE id = ?", (video_path, evento_id))
     conn.commit()
     conn.close()
+
+
+def get_evento_alarme(evento_id: int) -> dict | None:
+    init_eventos_alarme_db()
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT id, detectado_em, video_path FROM eventos_alarme WHERE id = ?", (evento_id,)
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
 
 
 def get_eventos_alarme_recentes(limite: int = 15) -> list[dict]:

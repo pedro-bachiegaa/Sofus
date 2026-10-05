@@ -648,6 +648,87 @@ button:disabled {
   background: rgba(5, 10, 20, 0.6);
 }
 
+/* ── Vídeo do alarme (toque no push) ───────────────────────────
+   Layout provisório — o Pedro vai desenhar a tela da capivara. */
+
+#alarme-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+#alarme-view[hidden] {
+  display: none;
+}
+
+.alarme-topo p {
+  margin: 0;
+}
+
+.alarme-titulo {
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+
+#alarme-video {
+  display: block;
+  width: 100%;
+  max-height: 58vh;
+  border-radius: 0.65rem;
+  border: 1px solid var(--panel-border);
+  background: #000;
+}
+
+.alarme-espera {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 1.2rem 1rem;
+  border-radius: 0.65rem;
+  border: 1px solid var(--panel-border);
+  background: var(--panel);
+  text-align: center;
+}
+
+.alarme-espera[hidden] {
+  display: none;
+}
+
+.alarme-espera img {
+  width: 150px;
+  max-width: 50%;
+  height: auto;
+}
+
+.alarme-espera[data-tipo="esperando"] img {
+  animation: alarme-capivara-espera 1.6s ease-in-out infinite;
+}
+
+.alarme-espera p {
+  margin: 0;
+  color: var(--text);
+}
+
+@keyframes alarme-capivara-espera {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alarme-espera[data-tipo="esperando"] img {
+    animation: none;
+  }
+}
+
+.alarme-voltar {
+  align-self: flex-start;
+}
+
 /* ── Chat: esfera + últimas mensagens (igual o widget desktop) ──────
    Núcleo compartilhado (holo-core.js) reagindo aos mesmos 5 estados do
    widget (idle/ouvindo/processando/falando/executando, ver setState no

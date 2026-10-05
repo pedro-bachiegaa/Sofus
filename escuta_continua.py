@@ -70,6 +70,19 @@ class Trecho:
         return len(self.audio) / voz.TAXA_AMOSTRAGEM
 
 
+def _recarregar_dispositivos() -> None:
+    """O PortAudio guarda a lista de aparelhos de quando iniciou: se o
+    microfone sumir e voltar (o da webcam caiu junto com a câmera em
+    04/10), reabrir sem isso dá "There is no driver installed" pra sempre.
+    Seguro aqui porque o microfone está fechado e a fala do Sofos sai pelo
+    pygame, não pelo PortAudio."""
+    try:
+        voz.sd._terminate()
+        voz.sd._initialize()
+    except Exception:
+        pass
+
+
 class Captador:
     def __init__(self, pausado, parar: threading.Event, ao_erro=print):
         """`pausado()`: quando verdade, o áudio é lido e descartado (Sofos
@@ -89,12 +102,20 @@ class Captador:
         self._thread.join(timeout)
 
     def _rodar(self) -> None:
+        falhas = 0
         while not self._parar.is_set():
             try:
+                if falhas >= 2:
+                    _recarregar_dispositivos()
                 with voz.stream_continuo() as stream:
+                    if falhas:
+                        self._ao_erro("[voz] microfone da escuta contínua voltou.")
+                    falhas = 0
                     self._ler(stream)
             except Exception as exc:
-                self._ao_erro(f"[voz] microfone da escuta contínua caiu, tentando reabrir: {exc}")
+                if falhas == 0:
+                    self._ao_erro(f"[voz] microfone da escuta contínua caiu, tentando reabrir: {exc}")
+                falhas += 1
                 self.nivel = 0.0
                 time.sleep(2)
 

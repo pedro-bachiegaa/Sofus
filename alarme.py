@@ -26,7 +26,13 @@ from pathlib import Path
 import arduino
 import webcam
 from config import SOFOS_FILES_ROOT, SOFOS_GRAVACOES_ROOT, SOFOS_SERIAL_PORT
-from db import atualizar_video_evento_alarme, get_eventos_alarme_recentes, registrar_evento_alarme
+from db import (
+    alarme_esta_armado,
+    atualizar_video_evento_alarme,
+    definir_alarme_armado,
+    get_eventos_alarme_recentes,
+    registrar_evento_alarme,
+)
 from push import enviar_push
 
 _COOLDOWN_ALERTA_SEGUNDOS = 120
@@ -37,21 +43,35 @@ _armado = False
 _ultimo_alerta: datetime | None = None
 
 
+# Armado/desarmado mora no banco compartilhado (db.alarme_estado), não mais
+# só em memória: o Arduino fica no notebook (quem detecta o movimento),
+# mas o alarme é armado pelo widget no PC ou pelo celular. A regra de
+# "reiniciou, começa do zero" continua valendo pra quem tem o sensor — ver
+# desarmar_ao_iniciar, chamado pelo app.py da máquina com o Arduino.
+
 def armado() -> bool:
-    with _lock:
-        return _armado
+    try:
+        return alarme_esta_armado()
+    except Exception as exc:
+        print(f"[ALARME] não consegui ler o estado do alarme: {exc}")
+        return False
 
 
 def armar() -> None:
-    global _armado
-    with _lock:
-        _armado = True
+    definir_alarme_armado(True)
 
 
 def desarmar() -> None:
-    global _armado
-    with _lock:
-        _armado = False
+    definir_alarme_armado(False)
+
+
+def desarmar_ao_iniciar() -> None:
+    """Na máquina com o Arduino, o alarme começa desarmado a cada início do
+    servidor — preferível a ficar armado sem o Pedro saber depois de um
+    crash/restart não percebido (mesmo motivo de quando era só memória)."""
+    if SOFOS_SERIAL_PORT:
+        desarmar()
+        print("[ALARME] servidor iniciado — alarme desarmado")
 
 
 def _gravar_apos_deteccao(evento_id: int, momento: datetime) -> None:
@@ -60,22 +80,62 @@ def _gravar_apos_deteccao(evento_id: int, momento: datetime) -> None:
     lê a serial do Arduino (travaria a leitura de novas linhas o tempo
     inteiro da gravação) nem no event loop do servidor."""
     nome_arquivo = f"movimento_{momento.strftime('%Y%m%d_%H%M%S')}.mp4"
-    destino = SOFOS_GRAVACOES_ROOT / nome_arquivo
-    gravou = webcam.gravar_clipe(DURACAO_GRAVACAO_SEGUNDOS, destino)
-    if gravou:
-        # Caminho RELATIVO a SOFOS_FILES_ROOT (o que buscar_arquivo/
-        # enviar_arquivo_email/aba Arquivos do celular esperam) — normal
-        # dar certo, já que SOFOS_GRAVACOES_ROOT mora dentro dele por
-        # padrão (ver config.py); só cai no absoluto se alguém configurar
-        # SOFOS_GRAVACOES_ROOT pra fora da área de arquivos algum dia.
-        try:
-            caminho_salvo = str(destino.relative_to(SOFOS_FILES_ROOT))
-        except ValueError:
-            caminho_salvo = str(destino)
-        atualizar_video_evento_alarme(evento_id, caminho_salvo)
-        print(f"[ALARME] gravação de {DURACAO_GRAVACAO_SEGUNDOS}s salva: {destino}")
+    if webcam.SOFOS_WEBCAM_REMOTO_URL:
+        # A webcam do quarto está no PC: ele grava e salva na pasta dele
+        # (Documentos\Sofos-Alarme, que vai pro OneDrive) — ver
+        # gravar_clipe_local e a rota /api/alarme/clipe do app.py.
+        caminho_salvo = webcam.pedir_clipe_remoto(nome_arquivo, DURACAO_GRAVACAO_SEGUNDOS)
     else:
-        print("[ALARME] não consegui gravar o clipe (câmera indisponível ou já em uso por outra coisa)")
+        caminho_salvo = gravar_clipe_local(nome_arquivo)
+    if caminho_salvo:
+        atualizar_video_evento_alarme(evento_id, caminho_salvo)
+        print(f"[ALARME] gravação de {DURACAO_GRAVACAO_SEGUNDOS}s salva: {caminho_salvo}")
+    else:
+        print("[ALARME] não consegui gravar o clipe (câmera indisponível, em uso ou PC desligado)")
+
+
+_NOME_CLIPE = re.compile(r"^movimento_\d{8}_\d{6}\.mp4$")
+
+
+def gravar_clipe_local(nome_arquivo: str) -> str | None:
+    """Grava o clipe com a webcam DESTA máquina. Devolve o caminho salvo
+    RELATIVO a SOFOS_FILES_ROOT (o que buscar_arquivo/enviar_arquivo_email/
+    aba Arquivos do celular esperam — normal dar certo, SOFOS_GRAVACOES_ROOT
+    mora dentro dele por padrão; só cai no absoluto se alguém configurar
+    fora), ou None se não gravou. O nome vem de fora (rota do app.py),
+    então só aceita o formato que _gravar_apos_deteccao gera."""
+    if not _NOME_CLIPE.match(nome_arquivo):
+        return None
+    destino = SOFOS_GRAVACOES_ROOT / nome_arquivo
+    if not webcam.gravar_clipe(DURACAO_GRAVACAO_SEGUNDOS, destino):
+        return None
+    try:
+        return str(destino.relative_to(SOFOS_FILES_ROOT))
+    except ValueError:
+        return str(destino)
+
+
+# Depois disso sem video_path, o clipe não vem mais (PC desligado, câmera
+# em uso...) — a gravação leva DURACAO_GRAVACAO_SEGUNDOS + abrir a câmera.
+_JANELA_GRAVACAO_SEGUNDOS = DURACAO_GRAVACAO_SEGUNDOS + 45
+
+
+def situacao_evento(evento: dict, agora: datetime | None = None) -> str:
+    """"pronto", "gravando" ou "indisponivel" — o que a tela do vídeo no
+    celular mostra (vídeo ou a capivara esperando/sem vídeo)."""
+    if evento.get("video_path"):
+        return "pronto"
+    passados = ((agora or datetime.now()) - datetime.fromisoformat(evento["detectado_em"])).total_seconds()
+    return "gravando" if passados < _JANELA_GRAVACAO_SEGUNDOS else "indisponivel"
+
+
+def caminho_clipe_local(nome_arquivo: str) -> Path | None:
+    """O arquivo do clipe nesta máquina, se ele estiver aqui. Nome vem de
+    fora (rota do app.py) — mesmo filtro do gravar_clipe_local."""
+    if not _NOME_CLIPE.match(nome_arquivo):
+        return None
+    caminho = SOFOS_GRAVACOES_ROOT / nome_arquivo
+    return caminho if caminho.is_file() else None
 
 
 def _ao_detectar_movimento() -> None:
@@ -98,7 +158,8 @@ def _ao_detectar_movimento() -> None:
     try:
         enviar_push(
             "Movimento detectado",
-            "O sensor detectou movimento depois que você avisou que estava saindo. Gravando 15s de vídeo.",
+            "O sensor detectou movimento depois que você avisou que estava saindo. Toca aqui pra ver o vídeo.",
+            url=f"/mobile?alarme={evento_id}",  # main.js abre a tela do vídeo desse evento
         )
         print("[ALARME] alarme armado + movimento detectado — push de alerta enviado, evento salvo no histórico")
     except Exception as exc:
@@ -174,13 +235,24 @@ def resolver_armar_alarme(texto: str) -> str | None:
     if not eh_pedido_de_armar_alarme(texto):
         return None
     armar()
-    if not SOFOS_SERIAL_PORT:
+    return _resposta_alarme_armado()
+
+
+def _resposta_alarme_armado() -> str:
+    """Confirmação de "alarme armado" olhando o sensor DE VERDADE — pelo
+    banco compartilhado quando o Arduino está noutra máquina (visto ao
+    vivo: o widget do PC dizia "sensor não configurado" porque olhava só
+    a porta serial dele, com o Arduino funcionando no notebook)."""
+    estado = arduino.estado_atual()
+    if estado is None:
         return (
-            "Ok, mas o sensor de movimento não está configurado (falta "
-            "SOFOS_SERIAL_PORT no .env) — não vou conseguir te avisar de nada."
+            "Ok, mas o sensor de movimento não está configurado em nenhuma máquina — "
+            "não vou conseguir te avisar de nada."
         )
-    if not arduino.estado_atual()["conectado"]:
-        return "Alarme armado, mas o Arduino do sensor não está conectado agora — confere a porta serial."
+    if not estado["conectado"]:
+        return "Alarme armado, mas o Arduino do sensor não está conectado agora — confere o notebook."
+    if estado["sistema_ativo"] is False:
+        return "Alarme armado, mas o sensor está desligado no botão do Arduino — liga ele pra eu conseguir te avisar."
     return "Beleza, alarme armado — se o sensor detectar movimento, te aviso no celular."
 
 
@@ -227,12 +299,7 @@ DESARMAR_ALARME_TOOL = {
 
 def armar_alarme_saida() -> str:
     armar()
-    if not SOFOS_SERIAL_PORT:
-        return (
-            "Ok, mas o sensor de movimento não está configurado (falta "
-            "SOFOS_SERIAL_PORT no .env) — não vou conseguir te avisar de nada."
-        )
-    return "Beleza, alarme armado — se o sensor detectar movimento, te aviso no celular."
+    return _resposta_alarme_armado()
 
 
 def desarmar_alarme_saida() -> str:

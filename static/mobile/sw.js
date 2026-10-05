@@ -37,7 +37,11 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
-        if (client.url.includes("/mobile") && "focus" in client) return client.focus();
+        if (client.url.includes("/mobile") && "focus" in client) {
+          // App já aberto: main.js troca de tela (ex: vídeo do alarme).
+          client.postMessage({ tipo: "abrir", url });
+          return client.focus();
+        }
       }
       if (self.clients.openWindow) return self.clients.openWindow(url);
     })

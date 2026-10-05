@@ -158,6 +158,8 @@ async function checkSession() {
   await loadLembretes();
   await loadTarefas();
   await verificarEstadoNotificacoes();
+  const alarmeId = alarmeDaUrl(location.href);
+  if (alarmeId !== null) abrirAlarme(alarmeId);
 }
 
 // --- Notificações push (Web Push de verdade) -----------------------------
@@ -851,16 +853,86 @@ async function enviarArquivoPorEmail(filePath, nomeArquivo, button) {
 // Authorization, porque <img> não manda headers customizados.
 //
 // Cada frame agenda o próximo só depois de "load"/"error" resolver (em
-// vez de um setInterval fixo) — a câmera tem um aquecimento de ~2s por
-// abertura (ver WEBCAM_FRAMES_AQUECIMENTO em webcam.py), então um
-// intervalo fixo mais curto que isso só ia empilhar pedidos disputando a
-// mesma câmera.
-const CAMERA_POLL_INTERVALO_MS = 400;
+// vez de um setInterval fixo), então nunca empilha pedidos. A câmera fica
+// aberta no PC enquanto alguém pede frame (webcam._CameraCompartilhada),
+// por isso o próximo já pode ir quase na hora; em erro espera mais.
+const CAMERA_POLL_INTERVALO_MS = 30;
+const CAMERA_ERRO_INTERVALO_MS = 1500;
 let cameraPollAtivo = false;
+
+// Ao vivo (preferido): /api/webcam/ao-vivo manda os quadros em sequência
+// numa resposta só — 4 bytes de tamanho + JPEG, ver gerar_ao_vivo em
+// webcam.py — sem pagar a ida e volta celular→notebook→PC a cada quadro.
+// O polling acima fica de reserva se o navegador não ler fetch aos pedaços.
+let cameraAoVivo = null;   // AbortController da transmissão em andamento
+let cameraUrlAtual = null; // blob do quadro na tela (liberado ao trocar)
+
+function mostrarQuadroCamera(jpeg) {
+  const url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+  const anterior = cameraUrlAtual;
+  cameraUrlAtual = url;
+  cameraStream.src = url;
+  if (anterior) URL.revokeObjectURL(anterior);
+  cameraStatus.textContent = "";
+  cameraStream.hidden = false;
+}
+
+async function transmitirCamera(controle) {
+  const response = await fetch("/api/webcam/ao-vivo", { headers: authHeaders(), signal: controle.signal });
+  if (!response.ok || !response.body) throw new Error("sem transmissão");
+  const reader = response.body.getReader();
+  let buffer = new Uint8Array(0);
+  let quadros = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return quadros;
+    const junto = new Uint8Array(buffer.length + value.length);
+    junto.set(buffer);
+    junto.set(value, buffer.length);
+    buffer = junto;
+    let inicio = 0;
+    while (buffer.length - inicio >= 4) {
+      const tamanho = new DataView(buffer.buffer, inicio, 4).getUint32(0);
+      if (buffer.length - inicio < 4 + tamanho) break;
+      mostrarQuadroCamera(buffer.subarray(inicio + 4, inicio + 4 + tamanho));
+      quadros++;
+      inicio += 4 + tamanho;
+    }
+    buffer = buffer.slice(inicio);
+  }
+}
+
+async function cicloCameraAoVivo(controle) {
+  let falhasSemQuadro = 0;
+  while (!controle.signal.aborted) {
+    let quadros = 0;
+    try {
+      quadros = await transmitirCamera(controle);
+    } catch {
+      if (controle.signal.aborted) return;
+    }
+    if (controle.signal.aborted) return;
+    falhasSemQuadro = quadros > 0 ? 0 : falhasSemQuadro + 1;
+    if (falhasSemQuadro >= 3) {
+      // Transmissão não está passando (navegador/rede): volta pro polling.
+      cameraAoVivo = null;
+      cameraPollAtivo = true;
+      proximoFrameCamera();
+      return;
+    }
+    cameraStatus.textContent = falhasSemQuadro ? "Não consegui abrir a câmera do quarto agora — tentando de novo..." : "reconectando...";
+    await new Promise((r) => setTimeout(r, CAMERA_ERRO_INTERVALO_MS));
+  }
+}
 
 function startCameraStream() {
   cameraStatus.textContent = "conectando...";
   cameraStream.hidden = true;
+  if (window.ReadableStream && "body" in Response.prototype) {
+    cameraAoVivo = new AbortController();
+    cicloCameraAoVivo(cameraAoVivo);
+    return;
+  }
   cameraPollAtivo = true;
   proximoFrameCamera();
 }
@@ -872,25 +944,128 @@ function proximoFrameCamera() {
 
 function stopCameraStream() {
   cameraPollAtivo = false;
+  if (cameraAoVivo) {
+    cameraAoVivo.abort();
+    cameraAoVivo = null;
+  }
   cameraStream.removeAttribute("src");
+  if (cameraUrlAtual) {
+    URL.revokeObjectURL(cameraUrlAtual);
+    cameraUrlAtual = null;
+  }
   cameraStream.hidden = true;
 }
 
 cameraStream.addEventListener("load", () => {
+  if (!cameraPollAtivo) return; // ao vivo cuida da própria tela
   cameraStatus.textContent = "";
   cameraStream.hidden = false;
-  if (cameraPollAtivo) setTimeout(proximoFrameCamera, CAMERA_POLL_INTERVALO_MS);
+  setTimeout(proximoFrameCamera, CAMERA_POLL_INTERVALO_MS);
 });
 
 cameraStream.addEventListener("error", () => {
+  if (!cameraPollAtivo) return;
   cameraStatus.textContent = "Não consegui abrir a câmera do quarto agora.";
   cameraStream.hidden = true;
   // Tenta de novo depois (câmera pode ter ficado disponível de novo —
   // ex: outra coisa que tava usando ela terminou).
-  if (cameraPollAtivo) setTimeout(proximoFrameCamera, CAMERA_POLL_INTERVALO_MS);
+  setTimeout(proximoFrameCamera, CAMERA_ERRO_INTERVALO_MS);
 });
 
+// --- Vídeo do alarme (toque no push "Movimento detectado") ---------------
+// O push leva /mobile?alarme=<id>. O clipe é gravado pelo PC depois do
+// push, então pode ainda não existir: enquanto grava, capivara esperando e
+// confere de novo; se não vier (PC desligado, câmera em uso), capivara de
+// "sem vídeo".
+const alarmeView = document.getElementById("alarme-view");
+const alarmeQuando = document.getElementById("alarme-quando");
+const alarmeVideo = document.getElementById("alarme-video");
+const alarmeEspera = document.getElementById("alarme-espera");
+const alarmeCapivara = document.getElementById("alarme-capivara");
+const alarmeEsperaTexto = document.getElementById("alarme-espera-texto");
+const alarmeTentar = document.getElementById("alarme-tentar");
+const ALARME_POLL_MS = 3000;
+let alarmeEventoId = null;
+let alarmeTimer = null;
+
+function mostrarEsperaAlarme(tipo, texto, podeTentar = false) {
+  alarmeVideo.hidden = true;
+  alarmeEspera.hidden = false;
+  alarmeEspera.dataset.tipo = tipo;
+  alarmeCapivara.src = `/mascote/${tipo}.png`;
+  alarmeEsperaTexto.textContent = texto;
+  alarmeTentar.hidden = !podeTentar;
+}
+
+async function carregarEventoAlarme() {
+  clearTimeout(alarmeTimer);
+  if (alarmeEventoId === null) return;
+  let evento;
+  try {
+    const response = await fetch(`/api/alarme/eventos/${alarmeEventoId}`, { headers: authHeaders() });
+    if (response.status === 404) {
+      mostrarEsperaAlarme("sem-video", "Não achei esse alerta do alarme.");
+      return;
+    }
+    if (!response.ok) throw new Error(String(response.status));
+    evento = await response.json();
+  } catch {
+    mostrarEsperaAlarme("sem-video", "Não consegui falar com o Sofos agora.", true);
+    return;
+  }
+
+  const quando = new Date(evento.detectado_em);
+  alarmeQuando.textContent = quando.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+  if (evento.situacao === "gravando") {
+    mostrarEsperaAlarme("esperando", "Ainda estou gravando o vídeo… já já ele aparece aqui.");
+    alarmeTimer = setTimeout(carregarEventoAlarme, ALARME_POLL_MS);
+  } else if (evento.situacao === "indisponivel") {
+    mostrarEsperaAlarme("sem-video", "Esse vídeo não ficou disponível — o PC pode estar desligado ou a câmera estava em uso.");
+  } else {
+    alarmeEspera.hidden = true;
+    alarmeVideo.hidden = false;
+    alarmeVideo.src = `/api/alarme/eventos/${alarmeEventoId}/video`;
+  }
+}
+
+alarmeVideo.addEventListener("error", () => {
+  if (!alarmeVideo.getAttribute("src")) return;
+  alarmeVideo.removeAttribute("src");
+  mostrarEsperaAlarme("sem-video", "O vídeo existe, mas não consegui buscar ele no PC agora.", true);
+});
+
+alarmeTentar.addEventListener("click", carregarEventoAlarme);
+document.getElementById("alarme-voltar").addEventListener("click", () => showTab("chat"));
+
+function abrirAlarme(eventoId) {
+  alarmeEventoId = eventoId;
+  showTab("alarme");
+}
+
+function alarmeDaUrl(url) {
+  const id = new URL(url, location.href).searchParams.get("alarme");
+  return id && /^\d+$/.test(id) ? Number(id) : null;
+}
+
+// App já aberto quando tocou no push: o sw.js manda a URL por mensagem.
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const id = event.data?.tipo === "abrir" ? alarmeDaUrl(event.data.url) : null;
+    if (id !== null && !dashboard.hidden) abrirAlarme(id);
+  });
+}
+
 function showTab(tab) {
+  if (tab !== "alarme") {
+    clearTimeout(alarmeTimer);
+    alarmeVideo.pause();
+    alarmeVideo.removeAttribute("src");
+    alarmeVideo.load();
+    alarmeEventoId = null;
+    if (location.search) history.replaceState(null, "", "/mobile");
+  }
+  alarmeView.hidden = tab !== "alarme";
   chatView.hidden = tab !== "chat";
   filesView.hidden = tab !== "files";
   cameraView.hidden = tab !== "camera";
@@ -912,6 +1087,10 @@ function showTab(tab) {
 
   if (tab === "tarefas") {
     loadTarefas();
+  }
+
+  if (tab === "alarme") {
+    carregarEventoAlarme();
   }
 
   if (tab === "camera") {

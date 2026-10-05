@@ -484,21 +484,42 @@ def abrir_servidor_remoto() -> str:
             f"Não encontrei o certificado HTTPS em {SERVIDOR_REMOTO_CERT} — "
             "roda `tailscale cert " + SERVIDOR_REMOTO_DNS + "` na pasta certs/ pra gerar de novo."
         )
-    subprocess.Popen(_comando_servidor_remoto(), cwd=str(SOFOS_DIR))
-    subiu = False
-    for _ in range(20):
-        time.sleep(1)
-        if _servidor_remoto_no_ar():
-            subiu = True
-            break
-    if not subiu:
-        return "Iniciei o servidor, mas ele não respondeu a tempo — confere o terminal."
+    if not _subir_servidor_remoto():
+        return "Iniciei o servidor, mas ele não respondeu a tempo — confere o servidor.log."
     return variar(
         f"Abri o servidor remoto — acessa em {SERVIDOR_REMOTO_URL}.",
         f"Servidor aberto — {SERVIDOR_REMOTO_URL}.",
         f"Servidor remoto no ar agora — {SERVIDOR_REMOTO_URL}.",
         f"Pronto, servidor ligado — {SERVIDOR_REMOTO_URL}.",
     )
+
+
+# O servidor do PC (agente da câmera pro notebook) é da tarefa agendada
+# SofosServidor (autostart/servidor_loop.ps1). Abrir/fechar passa por ela:
+# um uvicorn solto aberto pelo widget brigava com o loop pela porta, e o
+# loop voltava a subir o que o "fecha o servidor" tinha acabado de matar.
+TAREFA_SERVIDOR = "SofosServidor"
+
+
+def _tarefa_servidor(acao: str) -> bool:
+    """Start/Stop da tarefa agendada; False se ela não existe nesta máquina."""
+    resultado = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", f"{acao}-ScheduledTask -TaskName {TAREFA_SERVIDOR}"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return resultado.returncode == 0
+
+
+def _subir_servidor_remoto() -> bool:
+    if not _tarefa_servidor("Start"):
+        subprocess.Popen(_comando_servidor_remoto(), cwd=str(SOFOS_DIR))
+    # O loop espera até 15 s entre tentativas — 40 s cobre com folga.
+    for _ in range(40):
+        time.sleep(1)
+        if _servidor_remoto_no_ar():
+            return True
+    return False
 
 
 def _pid_escutando_porta(porta: int) -> str:
@@ -516,6 +537,7 @@ def _pid_escutando_porta(porta: int) -> str:
 def fechar_servidor_remoto() -> str:
     if not _servidor_remoto_no_ar():
         return "O servidor remoto já estava desligado."
+    _tarefa_servidor("Stop")  # senão o loop sobe o uvicorn de novo em 15 s
     pid = _pid_escutando_porta(SERVIDOR_REMOTO_PORTA)
     if not pid:
         return "O servidor está respondendo, mas não achei o processo pra fechar — fecha a janela dele manualmente."
@@ -539,15 +561,8 @@ def reiniciar_servidor_remoto() -> str:
         time.sleep(1)
 
     if not _servidor_remoto_no_ar():  # abrir_servidor_remoto() já checa isso de novo, sem custo extra
-        subprocess.Popen(_comando_servidor_remoto(), cwd=str(SOFOS_DIR))
-        subiu = False
-        for _ in range(20):
-            time.sleep(1)
-            if _servidor_remoto_no_ar():
-                subiu = True
-                break
-        if not subiu:
-            return "Fechei o servidor, mas ele não subiu de novo a tempo — confere o terminal."
+        if not _subir_servidor_remoto():
+            return "Fechei o servidor, mas ele não subiu de novo a tempo — confere o servidor.log."
 
     return variar(
         f"Reiniciei o servidor remoto — acessa em {SERVIDOR_REMOTO_URL}.",

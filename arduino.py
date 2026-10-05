@@ -21,12 +21,21 @@ esse estado ao vivo."""
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable
 
 from config import SOFOS_SERIAL_BAUD_RATE, SOFOS_SERIAL_PORT
 
 _RECONECTAR_SEGUNDOS = 5
+
+# O Arduino fica ligado numa máquina só (o notebook, desde 2026-10-04) —
+# SOFOS_SERIAL_PORT existe só nela. Quem abre a porta grava o estado no
+# banco compartilhado (db.salvar_estado_sensor) quando muda e manda um
+# "sinal de vida" a cada SINAL_DE_VIDA_SEGUNDOS; as outras máquinas (o
+# widget no PC) leem de lá. Sinal de vida velho = Arduino/servidor caiu:
+# melhor dizer "desconectado" do que repetir uma leitura antiga.
+SINAL_DE_VIDA_SEGUNDOS = 30
+SINAL_DE_VIDA_VENCIDO = 90
 
 _lock = threading.Lock()
 _estado: dict = {
@@ -48,9 +57,34 @@ def registrar_callback_movimento(callback: Callable[[], None]) -> None:
     _callbacks_movimento.append(callback)
 
 
+_ultimo_salvo: tuple | None = None
+_salvo_em = 0.0
+
+
+def _salvar_no_banco(forcar: bool = False) -> None:
+    """Grava o estado no banco compartilhado se mudou (ou se `forcar`,
+    pro sinal de vida). Só quem abre a porta serial chama isso."""
+    global _ultimo_salvo, _salvo_em
+    with _lock:
+        ultima = _estado["ultima_deteccao_movimento"]
+        atual = (
+            _estado["conectado"], _estado["sistema_ativo"], _estado["movimento"],
+            ultima.isoformat() if ultima else None,
+        )
+    if atual == _ultimo_salvo and not forcar:
+        return
+    try:
+        from db import salvar_estado_sensor
+        salvar_estado_sensor(*atual)
+        _ultimo_salvo, _salvo_em = atual, time.monotonic()
+    except Exception as exc:
+        print(f"[ARDUINO] não consegui gravar o estado no banco: {exc}")
+
+
 def _atualizar(**campos) -> None:
     with _lock:
         _estado.update(campos)
+    _salvar_no_banco()
 
 
 def _processar_linha(linha: str) -> None:
@@ -65,6 +99,7 @@ def _processar_linha(linha: str) -> None:
             _estado["sistema_ativo"] = True
             _estado["movimento"] = True
             _estado["ultima_deteccao_movimento"] = datetime.now()
+        _salvar_no_banco()
         if eh_borda_de_subida:
             print("[ARDUINO] movimento (borda nenhum->movimento) detectado")
             for callback in _callbacks_movimento:
@@ -96,6 +131,8 @@ def _loop_leitura() -> None:
                 print(f"[ARDUINO] conectado em {SOFOS_SERIAL_PORT} ({SOFOS_SERIAL_BAUD_RATE} baud)")
                 ultimo_erro_avisado = None
                 while True:
+                    if time.monotonic() - _salvo_em >= SINAL_DE_VIDA_SEGUNDOS:
+                        _salvar_no_banco(forcar=True)  # sinal de vida pras outras máquinas
                     bruto = porta.readline()
                     if not bruto:
                         continue  # só timeout do readline, porta segue viva
@@ -122,9 +159,35 @@ def iniciar() -> None:
     threading.Thread(target=_loop_leitura, daemon=True).start()
 
 
-def estado_atual() -> dict:
-    with _lock:
-        return dict(_estado)
+def estado_atual() -> dict | None:
+    """Estado do sensor: da memória se o Arduino está ligado NESTA máquina,
+    senão do banco compartilhado. None = nenhuma máquina nunca leu o
+    Arduino (não configurado)."""
+    if SOFOS_SERIAL_PORT:
+        with _lock:
+            return dict(_estado)
+
+    try:
+        from db import ler_estado_sensor
+        linha = ler_estado_sensor()
+    except Exception:
+        linha = None
+    if linha is None:
+        return None
+    atualizado = datetime.fromisoformat(linha["atualizado_em"])
+    vivo = (datetime.now(timezone.utc) - atualizado).total_seconds() <= SINAL_DE_VIDA_VENCIDO
+
+    def _bool(v):
+        return None if v is None else bool(v)
+
+    return {
+        "conectado": bool(linha["conectado"]) and vivo,
+        "sistema_ativo": _bool(linha["sistema_ativo"]),
+        "movimento": _bool(linha["movimento"]),
+        "ultima_deteccao_movimento": (
+            datetime.fromisoformat(linha["ultima_deteccao"]) if linha["ultima_deteccao"] else None
+        ),
+    }
 
 
 def _formatar_ha_quanto_tempo(momento: datetime) -> str:
@@ -139,10 +202,12 @@ def _formatar_ha_quanto_tempo(momento: datetime) -> str:
 
 
 def _resposta_estado_sensor() -> str:
-    if not SOFOS_SERIAL_PORT:
-        return "O sensor de movimento não está configurado (falta SOFOS_SERIAL_PORT no .env)."
-
     estado = estado_atual()
+    if estado is None:
+        return (
+            "O sensor de movimento não está configurado — o Arduino precisa de "
+            "SOFOS_SERIAL_PORT na máquina em que estiver ligado."
+        )
     if not estado["conectado"]:
         return "O Arduino do sensor de movimento não está conectado agora."
     if estado["sistema_ativo"] is None:
@@ -185,7 +250,14 @@ def resolver_pergunta_sensor(texto: str) -> str | None:
     estado em memória. Retorna None se não for sobre isso."""
     if not eh_pergunta_sobre_movimento(texto):
         return None
-    return _resposta_estado_sensor()
+    resposta = _resposta_estado_sensor()
+    # "tá ligado?" pede um sim/não sobre o SISTEMA antes do movimento —
+    # visto ao vivo respondendo só "nenhum movimento agora".
+    perguntou_se_liga = re.search(rf"\b({_VERBOS_LIGAR_DESLIGAR})\b", texto, re.IGNORECASE)
+    estado = estado_atual()
+    if perguntou_se_liga and estado and estado["conectado"] and estado["sistema_ativo"]:
+        resposta = "Sim, o sensor está ligado. " + resposta[0].upper() + resposta[1:] if resposta else resposta
+    return resposta
 
 
 # ── Tool (tool-calling explícito do LLM, ver tools_registry.py) ───────────
