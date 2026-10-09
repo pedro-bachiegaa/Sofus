@@ -24,7 +24,9 @@ from db import (
     init_db,
     init_downloads_db,
     init_eventos_alarme_db,
+    concluir_tarefa,
     listar_lembretes_pendentes,
+    listar_tarefas_pendentes,
     listar_tasks_ativas,
     log_access,
     salvar_subscription_push,
@@ -208,6 +210,20 @@ def tasks_concluir(task_id: int, _: None = Depends(require_auth)) -> dict:
 def tasks_cancelar(task_id: int, _: None = Depends(require_auth)) -> dict:
     mensagem = cancelar_task(task_id)
     return {"status": "ok", "mensagem": mensagem}
+
+
+@app.get("/api/tarefas-pessoais")
+def tarefas_pessoais_pendentes(_: None = Depends(require_auth)) -> list[dict]:
+    """Lista sem prazo (tarefas_pessoais.py — "adiciona X nas minhas
+    tarefas"), separada do Task Manager acima: sem horário nem
+    recorrência, só texto + concluir."""
+    return listar_tarefas_pendentes()
+
+
+@app.post("/api/tarefas-pessoais/{tarefa_id}/concluir")
+def tarefas_pessoais_concluir(tarefa_id: int, _: None = Depends(require_auth)) -> dict:
+    concluir_tarefa(tarefa_id)
+    return {"status": "ok"}
 
 
 @app.get("/api/push/vapid-public-key")

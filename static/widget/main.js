@@ -62,11 +62,37 @@ function addMessage(who, text) {
   b.className = `bubble ${who}`;
   b.innerHTML = `<div class="who">${who === 'you' ? 'Você' : 'Sofos'}</div><p></p>`;
   b.querySelector('p').textContent = text;
+  if (who !== 'you') {
+    const copiar = document.createElement('button');
+    copiar.type = 'button';
+    copiar.className = 'copy-btn';
+    copiar.textContent = 'copiar';
+    copiar.title = 'Copiar resposta';
+    copiar.addEventListener('click', () => copiarTexto(text, copiar));
+    b.querySelector('.who').appendChild(copiar);
+  }
   messages.appendChild(b);
   while (messages.children.length > MAX_MENSAGENS_VISIVEIS) {
     messages.removeChild(messages.firstElementChild);
   }
   messages.scrollTop = messages.scrollHeight;
+}
+
+// Selecionar com o mouse + Ctrl+C também funciona (text_select=True em
+// widget.py); o botão é o atalho pra copiar a resposta inteira de uma vez.
+async function copiarTexto(texto, botao) {
+  try {
+    await navigator.clipboard.writeText(texto);
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = texto;
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+  botao.textContent = 'copiado';
+  setTimeout(() => { botao.textContent = 'copiar'; }, 1500);
 }
 
 function addHistory(estilo, texto) {

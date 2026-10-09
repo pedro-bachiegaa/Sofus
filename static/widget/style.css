@@ -279,6 +279,32 @@ canvas#core-canvas {
   color: var(--text);
   line-height: 1.35;
 }
+/* Respostas e histórico selecionáveis pra copiar (o body inteiro é
+   user-select: none de propósito — botões/barra de título não devem
+   selecionar ao arrastar). */
+.bubble p,
+.history-entry {
+  user-select: text;
+  cursor: text;
+}
+.bubble p::selection,
+.history-entry::selection { background: var(--amber); color: var(--void); }
+.copy-btn {
+  margin-left: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+.bubble:hover .copy-btn,
+.copy-btn:focus-visible { opacity: 1; }
+.copy-btn:hover { color: var(--amber); }
 @keyframes bubble-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 
 /* ── dock ── */

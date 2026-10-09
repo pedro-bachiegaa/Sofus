@@ -879,6 +879,10 @@ class JanelaFlutuante:
             y=MARGEM_TELA,
             frameless=True,
             easy_drag=False,  # a barra de título já arrasta via CSS (-webkit-app-region: drag)
+            # Sem isso o pywebview bloqueia seleção de texto na página toda —
+            # o Pedro quer selecionar/copiar as respostas. O resto do widget
+            # continua sem seleção pelo user-select: none do body (style.css).
+            text_select=True,
             # Era sempre True; virou opção (painel de configurações).
             on_top=preferencias_interface.carregar()["widget_sempre_no_topo"],
             # transparent=True tirado de propósito: testado ao vivo, deixava

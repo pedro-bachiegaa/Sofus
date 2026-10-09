@@ -52,6 +52,7 @@ const cameraStatus = document.getElementById("camera-status");
 const cameraStream = document.getElementById("camera-stream");
 const lembretesLista = document.getElementById("lembretes-lista");
 const tarefasLista = document.getElementById("tarefas-lista");
+const tarefasPessoaisLista = document.getElementById("tarefas-pessoais-lista");
 const pushCard = document.getElementById("push-card");
 const pushEnableButton = document.getElementById("push-enable-button");
 const pushStatus = document.getElementById("push-status");
@@ -386,7 +387,65 @@ function removerTarefaDaLista(item) {
   }
 }
 
+// Lista sem prazo (tarefas_pessoais.py) — só texto + Concluir, sem
+// horário nem Cancelar (nessa lista os dois seriam a mesma coisa).
+function removerTarefaPessoalDaLista(item) {
+  item.remove();
+  if (!tarefasPessoaisLista.children.length) {
+    tarefasPessoaisLista.innerHTML = '<p class="hint">Nenhuma tarefa na lista.</p>';
+  }
+}
+
+async function loadTarefasPessoais() {
+  try {
+    const response = await fetch("/api/tarefas-pessoais", { headers: authHeaders() });
+    if (!response.ok) return;
+    const tarefas = await response.json();
+
+    if (!tarefas.length) {
+      tarefasPessoaisLista.innerHTML = '<p class="hint">Nenhuma tarefa na lista.</p>';
+      return;
+    }
+
+    tarefasPessoaisLista.innerHTML = "";
+    for (const tarefa of tarefas) {
+      const item = document.createElement("div");
+      item.className = "tarefa-item";
+
+      const texto = document.createElement("div");
+      texto.className = "tarefa-texto";
+      texto.innerHTML = '<span class="conteudo"></span>';
+      texto.querySelector(".conteudo").textContent = tarefa.texto;
+
+      const acoes = document.createElement("div");
+      acoes.className = "tarefa-acoes";
+
+      const concluirButton = document.createElement("button");
+      concluirButton.type = "button";
+      concluirButton.className = "tarefa-concluir";
+      concluirButton.textContent = "Concluir";
+      concluirButton.addEventListener("click", async () => {
+        concluirButton.disabled = true;
+        try {
+          await fetch(`/api/tarefas-pessoais/${tarefa.id}/concluir`, { method: "POST", headers: authHeaders() });
+          removerTarefaPessoalDaLista(item);
+        } catch {
+          concluirButton.disabled = false;
+        }
+      });
+
+      acoes.appendChild(concluirButton);
+      item.appendChild(texto);
+      item.appendChild(acoes);
+      tarefasPessoaisLista.appendChild(item);
+    }
+  } catch {
+    // mesma regra de loadTarefas: extra, não derruba o resto do app
+  }
+}
+
 async function loadTarefas() {
+  loadTarefasPessoais();
   try {
     const response = await fetch("/api/tasks/ativas", { headers: authHeaders() });
     if (!response.ok) return;
