@@ -21,8 +21,8 @@ $ErrorActionPreference = 'Stop'
 
 if ($Certificado) {
     $script = Join-Path $PSScriptRoot 'renovar_certificado.ps1'
-    $acaoCert = New-ScheduledTaskAction -Execute 'powershell.exe' `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+    $acaoCert = New-ScheduledTaskAction -Execute 'conhost.exe' `
+        -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
     $quem = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
     $cfgCert = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
@@ -33,8 +33,11 @@ if ($Certificado) {
     return
 }
 $loop = Join-Path $PSScriptRoot 'servidor_loop.ps1'
-$acao = New-ScheduledTaskAction -Execute 'powershell.exe' `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$loop`""
+# conhost --headless: com o Windows Terminal como console padrão (Windows
+# 11), -WindowStyle Hidden é ignorado e fica uma janela preta vazia; fechar
+# ela derruba o servidor e o vigia abre de novo em 1 min (09/10).
+$acao = New-ScheduledTaskAction -Execute 'conhost.exe' `
+    -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$loop`""
 $config = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
