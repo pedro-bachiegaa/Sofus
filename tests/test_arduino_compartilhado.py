@@ -58,6 +58,55 @@ class SensorCompartilhadoTests(unittest.TestCase):
             self.assertIn("não está conectado", arduino.consultar_sensor_movimento())
 
 
+class PortaSemResetTests(unittest.TestCase):
+    def test_abre_a_serial_sem_ligar_o_dtr(self):
+        """Ligar o DTR reinicia o Arduino Uno, e o sketch volta desligado."""
+        ordem = []
+
+        class _Serial:
+            def __setattr__(self, nome, valor):
+                ordem.append((nome, valor))
+                object.__setattr__(self, nome, valor)
+
+            def open(self):
+                ordem.append(("open", None))
+
+        with patch.object(arduino, "SOFOS_SERIAL_PORT", "COM3"):
+            arduino._abrir_porta(type("serial", (), {"Serial": _Serial}))
+        self.assertIn(("dtr", False), ordem)
+        self.assertLess(ordem.index(("dtr", False)), ordem.index(("open", None)))
+
+
+class LigarComAlarmeArmadoTests(unittest.TestCase):
+    def setUp(self):
+        _zerar()
+
+    class _Porta:
+        def __init__(self):
+            self.escrito = []
+
+        def write(self, dados):
+            self.escrito.append(dados)
+
+    def test_alarme_armado_e_sensor_desligado_manda_liga(self):
+        alarme.armar()
+        arduino._estado["sistema_ativo"] = False
+        porta = self._Porta()
+        arduino._ligar_se_alarme_armado(porta)
+        self.assertEqual(porta.escrito, [b"LIGA\n"])
+
+    def test_nao_mexe_sem_alarme_ou_com_sensor_ligado(self):
+        porta = self._Porta()
+        arduino._estado["sistema_ativo"] = False
+        arduino._ligar_se_alarme_armado(porta)  # desarmado
+        alarme.armar()
+        arduino._estado["sistema_ativo"] = True
+        arduino._ligar_se_alarme_armado(porta)  # já ligado
+        arduino._estado["sistema_ativo"] = None
+        arduino._ligar_se_alarme_armado(porta)  # ainda não leu nada do Arduino
+        self.assertEqual(porta.escrito, [])
+
+
 class AlarmeCompartilhadoTests(unittest.TestCase):
     def setUp(self):
         _zerar()

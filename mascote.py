@@ -33,7 +33,7 @@ import win32api
 import win32con
 import win32gui
 from PIL import Image, ImageDraw, ImageOps
-from scipy.ndimage import find_objects, label as ndimage_label
+from scipy.ndimage import find_objects, label as ndimage_label, map_coordinates
 
 import carinho
 import preferencias_interface
@@ -122,7 +122,9 @@ class _Camadas:
         # "referencia" (cena da perseguição): dimensiona e centraliza pela
         # capivara principal — o resto da cena (o policial) sobra pra trás.
         ref = info.get("referencia") or [0, 0, info["largura"], info["altura"]]
-        f = lado / max(ref[2] - ref[0], ref[3] - ref[1])
+        # "escala" (cenas largas de ouvir/falar): o lado maior da cena mede
+        # lado*escala, senão a capivara sairia pequena perto dos outros estados.
+        f = lado * info.get("escala", 1.0) / max(ref[2] - ref[0], ref[3] - ref[1])
         self._folga_topo = round(lado * 0.15)  # espaço pros enfeites que sobem
         self._folga_lado = round(lado * 0.12)  # pra poeira/policial que vão pra trás
         self.ancora_x = (ref[0] + ref[2]) / 2 * f + self._folga_lado
@@ -144,16 +146,21 @@ class _Camadas:
             pos = (round(e["x"] * f) + self._folga_lado, round(e["y"] * f) + self._folga_topo)
             self._enfeites.append((img, pos, e["animacao"], quadros, e.get("grupo")))
         self._lado = lado
+        self._deformacoes = _preparar_deformacoes(info.get("deformacoes", []), f, self._corpo.size)
 
-    def compor(self, t: float, t_estado: float) -> Image.Image:
+    def compor(self, t: float, t_estado: float, nivel: float = 0.0) -> Image.Image:
+        """`nivel` (0..1): volume do microfone ouvindo / da voz falando —
+        mexe o microfone e acende os tracinhos (deformações e "nivel")."""
         tela = Image.new("RGBA", self._tamanho, (0, 0, 0, 0))
         corpo = self._corpo
         if self._corpo_fechado is not None and _piscando(t):
             corpo = self._corpo_fechado
+        if self._deformacoes:
+            corpo = _deformar(corpo, self._deformacoes, t, nivel, self._lado)
         tela.alpha_composite(corpo, (self._folga_lado, self._folga_topo))
         n = len(self._enfeites)
         for i, (original, (x, y), animacao, quadros, grupo) in enumerate(self._enfeites):
-            img, dx, dy = _animar_enfeite(original, animacao, quadros, t, t_estado, i / max(n, 1), self._lado)
+            img, dx, dy = _animar_enfeite(original, animacao, quadros, t, t_estado, i / max(n, 1), self._lado, nivel)
             gx, gy = _movimento_grupo(grupo, t, self._lado)
             cx = x + dx + gx + (original.width - img.width) / 2
             cy = y + dy + gy + (original.height - img.height) / 2
@@ -218,9 +225,13 @@ def _quadros_de_pontos(balao: Image.Image) -> list[Image.Image]:
     return quadros
 
 
-def _animar_enfeite(img, animacao, quadros, t, t_estado, fase, lado):
+def _animar_enfeite(img, animacao, quadros, t, t_estado, fase, lado, nivel=0.0):
     """(imagem, dx, dy) do enfeite neste quadro; imagem None = invisível."""
     tau = 2 * math.pi
+    if animacao == "nivel":                       # tracinhos de som: acendem com o volume
+        escala = 0.92 + 0.16 * nivel
+        img = img.resize((max(1, round(img.width * escala)), max(1, round(img.height * escala))), Image.BICUBIC)
+        return _com_alpha(img, 0.3 + 0.7 * nivel), 0, 0
     if animacao == "pontos":                      # "…" digitando
         img = quadros[int(t / 0.38) % len(quadros)]
         return img, 0, -1.5 * math.sin(tau * t / 1.6)
@@ -259,6 +270,102 @@ def _animar_enfeite(img, animacao, quadros, t, t_estado, fase, lado):
         return img.resize((max(1, round(img.width * escala)), max(1, round(img.height * escala))), Image.BICUBIC), 0, 0
     return img, 0, 0
 
+
+# ── Deformações (ouvir/falar) ─────────────────────────────────────────
+# Em vez de quadros desenhados, partes do corpo se mexem de leve: cada
+# deformação é uma região redonda (centro, raio) com peso 1 no meio e 0 na
+# borda, e um movimento (dx, dy em fração do lado; ângulo em graus em
+# volta de um pivô). O resto da cena (cadeira, mesa, notebook) fica
+# parado. Os pesos são calculados uma vez, ao carregar.
+
+def _voz_sintetica(t: float) -> float:
+    """Envelope de "fala" (0..1) pra animar sem o áudio de verdade:
+    sílabas rápidas, frases e pausas naturais entre elas."""
+    frase = t % 4.3
+    if frase > 3.5:
+        return 0.0
+    silabas = abs(math.sin(2 * math.pi * t * 2.7))
+    entonacao = 0.55 + 0.45 * abs(math.sin(2 * math.pi * t * 0.6))
+    return silabas * entonacao * min(1.0, frase / 0.25, (3.5 - frase) / 0.25)
+
+
+def _gesto(t: float, periodo: float, duracao: float) -> float:
+    """0..1..0 de um gesto curto a cada `periodo` s, pulando uns ciclos
+    (pausas naturais — nem toda frase tem gesto)."""
+    ciclo = int(t // periodo)
+    if (ciclo * 7919) % 3 == 0:
+        return 0.0
+    fase = t % periodo
+    return math.sin(math.pi * fase / duracao) if fase < duracao else 0.0
+
+
+def _mov_cabeca_ouvindo(t, nivel):
+    return 0.0, 0.006 * math.sin(2 * math.pi * t / 3.6 + 1), 1.4 * math.sin(2 * math.pi * t / 3.6)
+
+
+def _mov_microfone_ouvindo(t, nivel):
+    # Chega um pouquinho mais perto de quem fala quando tem voz.
+    return -0.028 * nivel, 0.005 * math.sin(2 * math.pi * t / 2.3), -1.5 * nivel
+
+
+def _mov_cabeca_falando(t, nivel):
+    return 0.0, -0.008 * nivel, 1.8 * math.sin(2 * math.pi * t / 2.9) + 1.2 * nivel
+
+
+def _mov_pata_falando(t, nivel):
+    g = _gesto(t, 2.6, 0.9)
+    return 0.006 * g, -0.03 * g, 0.0
+
+
+def _mov_microfone_falando(t, nivel):
+    return 0.004 * nivel, 0.0, 0.0
+
+
+_MOVIMENTOS = {
+    "cabeca_ouvindo": _mov_cabeca_ouvindo,
+    "microfone_ouvindo": _mov_microfone_ouvindo,
+    "cabeca_falando": _mov_cabeca_falando,
+    "pata_falando": _mov_pata_falando,
+    "microfone_falando": _mov_microfone_falando,
+}
+
+
+def _preparar_deformacoes(defs: list, f: float, tamanho: tuple[int, int]) -> list:
+    """[(peso, pivô, movimento)] já na escala do corpo + a grade de
+    coordenadas (compartilhada) — ou [] se o estado não tem deformação."""
+    if not defs:
+        return []
+    w, h = tamanho
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    prontas = []
+    for d in defs:
+        cx, cy = d["centro"][0] * f, d["centro"][1] * f
+        raio = d["raio"] * f
+        peso = np.clip(1 - ((xs - cx) ** 2 + (ys - cy) ** 2) / raio ** 2, 0, 1) ** 2
+        prontas.append((peso, (d["pivo"][0] * f, d["pivo"][1] * f), _MOVIMENTOS[d["movimento"]]))
+    return [(prontas, xs, ys)]
+
+
+def _deformar(corpo: Image.Image, deformacoes: list, t: float, nivel: float, lado: int) -> Image.Image:
+    (prontas, xs, ys), = deformacoes
+    desl_x = np.zeros_like(xs)
+    desl_y = np.zeros_like(ys)
+    for peso, (px, py), mov in prontas:
+        dx, dy, ang = mov(t, nivel)
+        a = math.radians(ang)
+        # Ponto girado em volta do pivô menos o ponto = deslocamento da rotação.
+        rx = (xs - px) * (math.cos(a) - 1) - (ys - py) * math.sin(a)
+        ry = (xs - px) * math.sin(a) + (ys - py) * (math.cos(a) - 1)
+        desl_x += peso * (dx * lado + rx)
+        desl_y += peso * (dy * lado + ry)
+    if max(np.abs(desl_x).max(), np.abs(desl_y).max()) < 0.05:
+        return corpo
+    origem = np.asarray(corpo, dtype=np.float32)
+    coords = [ys - desl_y, xs - desl_x]  # de onde vem cada pixel
+    saida = np.empty_like(origem)
+    for canal in range(4):
+        saida[..., canal] = map_coordinates(origem[..., canal], coords, order=1, mode="constant", cval=0.0)
+    return Image.fromarray(np.clip(saida, 0, 255).astype(np.uint8), "RGBA")
 
 def _com_alpha(img: Image.Image, fator: float) -> Image.Image:
     fator = min(max(fator, 0.0), 1.0)
@@ -311,14 +418,14 @@ def _transformacao(estado: str, t: float, t_estado: float) -> tuple[float, float
     elif estado == "thinking":
         ang = 3.5 * math.sin(tau * t / 2.6)                 # balançando a cabeça
     elif estado == "listening":
-        ang = 2.5 * math.sin(tau * t / 1.8)
+        sy = 1 + 0.01 * math.sin(tau * t / 3.4)            # respiração discreta (o resto é deformação)
     elif estado == "working":
         dy = -2.5 * abs(math.sin(tau * t / 0.9))            # digitando
     elif estado == "long":
         dy = -1.5 * abs(math.sin(tau * t / 1.6))            # contínuo, mais calmo
         ang = 1.2 * math.sin(tau * t / 3.2)
     elif estado == "speaking":
-        dy = -2.0 * abs(math.sin(tau * t / 0.45))
+        sy = 1 + 0.008 * math.sin(tau * t / 3.0)           # cena parada; cabeça/pata são deformação
     elif estado == "waiting":
         fase = t_estado % 2.2                               # pulinho a cada 2,2 s
         if fase < 0.4:
@@ -396,6 +503,8 @@ class Mascote:
         self._pronto = threading.Event()
         self._estado = "idle"
         self._estado_desde = time.monotonic()
+        self._nivel_mic = 0.0        # volume do microfone (widget), 0..1
+        self._nivel_suave = 0.0      # o mesmo, suavizado quadro a quadro
         self._visivel = False
         self._arrasto = None  # (cursor_x, cursor_y, janela_x, janela_y, moveu)
         # Enquanto arrasta, a capivara corre (sprite "dragging") virada pro
@@ -437,6 +546,11 @@ class Mascote:
         if estado != self._estado:
             self._estado = estado
             self._estado_desde = time.monotonic()
+
+    def definir_nivel_microfone(self, nivel: float) -> None:
+        """Volume que está chegando no microfone — a capivara ouvindo
+        aproxima o microfone e acende os tracinhos com ele."""
+        self._nivel_mic = min(max(float(nivel), 0.0), 1.0)
 
     def encerrar(self) -> None:
         self._postar(win32con.WM_CLOSE)
@@ -562,7 +676,7 @@ class Mascote:
         t = agora - self._inicio
         t_estado = agora - desde
         if isinstance(fonte, _Camadas):
-            sprite = fonte.compor(t, t_estado)
+            sprite = fonte.compor(t, t_estado, self._nivel_do_quadro(estado, t))
         else:
             sprite = fonte[int(t * 6) % len(fonte)]
         dx, dy, ang, sx, sy = _transformacao(estado, t, t_estado)
@@ -605,6 +719,16 @@ class Mascote:
             ctypes.byref(wt.SIZE(larg, alt)), self._dc_mem, ctypes.byref(wt.POINT(0, 0)), 0,
             ctypes.byref(mistura), 2,  # ULW_ALPHA
         )
+
+    def _nivel_do_quadro(self, estado: str, t: float) -> float:
+        """Ouvindo: o microfone de verdade (suavizado, sem tremer). Falando:
+        um ritmo de fala inventado — não precisa bater com o áudio."""
+        if estado == "listening":
+            self._nivel_suave += (self._nivel_mic - self._nivel_suave) * 0.3
+            return self._nivel_suave
+        if estado == "speaking":
+            return _voz_sintetica(t)
+        return 0.0
 
     def _aplicar_topo(self) -> None:
         win32gui.SetWindowPos(

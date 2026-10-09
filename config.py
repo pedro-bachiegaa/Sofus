@@ -102,10 +102,11 @@ VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "")
 VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "")
 VAPID_CLAIMS_EMAIL = os.getenv("VAPID_CLAIMS_EMAIL", "")
 
-# Quanto antes do horário marcado o Sofos manda o Web Push (a antecedência
-# só vale pro push — o toast do desktop e o banner do /mobile continuam
-# batendo exatamente no horário do lembrete).
-LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS = int(os.getenv("SOFOS_LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS", "60"))
+# Quanto antes do horário marcado o Sofos manda o Web Push. 0 = na hora.
+# Era 60 quando quem avisava na hora era o toast do PC e o push era só um
+# aviso prévio; hoje o celular é o aviso principal, e com 60 o lembrete
+# das 6:30 chegou às 5:30 (dormindo) e o das 9h às 8h (05/10).
+LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS = int(os.getenv("SOFOS_LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS", "0"))
 
 # Máquina que roda o relógio de fundo (relogio.py): push dos lembretes,
 # contas fixas, agenda, tarefas agendadas e rotina. True só no servidor

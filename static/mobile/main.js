@@ -1044,6 +1044,7 @@ const alarmeCapivara = document.getElementById("alarme-capivara");
 const alarmeEsperaTexto = document.getElementById("alarme-espera-texto");
 const alarmeTentar = document.getElementById("alarme-tentar");
 const ALARME_POLL_MS = 3000;
+const CAPIVARA_ALARME_VERSAO = 2;
 let alarmeEventoId = null;
 let alarmeTimer = null;
 
@@ -1051,7 +1052,8 @@ function mostrarEsperaAlarme(tipo, texto, podeTentar = false) {
   alarmeVideo.hidden = true;
   alarmeEspera.hidden = false;
   alarmeEspera.dataset.tipo = tipo;
-  alarmeCapivara.src = `/mascote/${tipo}.png`;
+  // ?v=: o iPhone guarda a imagem pelo endereço — sobe o número quando a arte mudar.
+  alarmeCapivara.src = `/mascote/${tipo}.png?v=${CAPIVARA_ALARME_VERSAO}`;
   alarmeEsperaTexto.textContent = texto;
   alarmeTentar.hidden = !podeTentar;
 }

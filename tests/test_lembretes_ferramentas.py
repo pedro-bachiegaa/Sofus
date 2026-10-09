@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta
 
 from tests import _env  # noqa: F401  — precisa rodar antes de qualquer import do Sofos
@@ -78,6 +79,29 @@ class FerramentasDeLembreteTests(unittest.TestCase):
         lembretes.criar_lembrete_por_pedido("amanhã às 9h comprar a ração")
         self.assertIn("Não achei", lembretes.apagar_lembrete_por_pedido("dentista"))
         self.assertEqual(len(db.listar_lembretes_pendentes()), 1)
+
+
+class PushNaHoraTests(unittest.TestCase):
+    """05/10: o push saía 1h antes (antecedência padrão de 60 min) — o das
+    6:30 chegou às 5:30 e o das 9h às 8h. Agora sai na hora."""
+
+    def setUp(self):
+        _limpar()
+
+    def test_push_so_sai_quando_chega_a_hora(self):
+        quando = datetime.now().replace(second=0, microsecond=0) + timedelta(minutes=30)
+        db.criar_lembrete("comprar a ração no Federico", quando.isoformat())
+        with patch.object(lembretes, "enviar_push") as push:
+            lembretes.lembretes_checar_push()
+            push.assert_not_called()  # meia hora antes: ainda não
+        conn = db.get_connection()
+        conn.execute("UPDATE lembretes SET quando = ?", ((datetime.now() - timedelta(seconds=5)).isoformat(),))
+        conn.commit()
+        conn.close()
+        with patch.object(lembretes, "enviar_push") as push:
+            lembretes.lembretes_checar_push()
+            lembretes.lembretes_checar_push()  # não repete
+        push.assert_called_once_with("Lembrete", "comprar a ração no Federico")
 
 
 if __name__ == "__main__":

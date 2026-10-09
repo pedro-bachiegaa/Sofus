@@ -58,6 +58,29 @@ class PushDoAlarmeTests(unittest.TestCase):
         self.assertIsNone(db.get_evento_alarme(evento_id + 1000))
 
 
+class ClipeRemotoInsisteTests(unittest.TestCase):
+    def test_pc_fora_do_ar_por_um_instante_ainda_grava(self):
+        respostas = [None, None, "Sofos-Alarme/movimento_20261004_224456.mp4"]
+        pedidos = []
+        evento_id = db.registrar_evento_alarme("2026-10-04T22:44:56")
+        with patch.object(alarme.webcam, "SOFOS_WEBCAM_REMOTO_URL", "https://pc:8000"), \
+             patch.object(alarme.webcam, "pedir_clipe_remoto", lambda nome, dur: pedidos.append(nome) or respostas.pop(0)), \
+             patch.object(alarme.time, "sleep") as dormir:
+            alarme._gravar_apos_deteccao(evento_id, datetime(2026, 10, 4, 22, 44, 56))
+        self.assertEqual(len(pedidos), 3)
+        self.assertEqual(dormir.call_count, 2)
+        self.assertEqual(db.get_evento_alarme(evento_id)["video_path"], "Sofos-Alarme/movimento_20261004_224456.mp4")
+
+    def test_desiste_depois_das_tentativas(self):
+        evento_id = db.registrar_evento_alarme("2026-10-04T22:44:56")
+        with patch.object(alarme.webcam, "SOFOS_WEBCAM_REMOTO_URL", "https://pc:8000"), \
+             patch.object(alarme.webcam, "pedir_clipe_remoto", return_value=None) as pedir, \
+             patch.object(alarme.time, "sleep"):
+            alarme._gravar_apos_deteccao(evento_id, datetime(2026, 10, 4, 22, 44, 56))
+        self.assertEqual(pedir.call_count, alarme._TENTATIVAS_CLIPE_REMOTO)
+        self.assertIsNone(db.get_evento_alarme(evento_id)["video_path"])
+
+
 class _CapturaFalsa:
     abertas = 0
     ao_mesmo_tempo = 0
@@ -99,7 +122,11 @@ class CameraCompartilhadaTests(unittest.TestCase):
         fotos = []
         t = threading.Thread(target=lambda: [fotos.append(webcam.capturar_foto()) for _ in range(20)])
         t.start()
-        self.assertTrue(webcam.gravar_clipe(1, _env.FILES_ROOT / "clipe_teste.mp4"))
+        # Codificador falso: abrir o libx264 de verdade às vezes passa da
+        # ociosidade de 0,3 s do teste e a câmera fecha/reabre no meio.
+        gravador = type("G", (), {"__init__": lambda s, *a: None, "write": lambda s, f: None, "release": lambda s: None})
+        with patch.object(webcam, "_GravadorClipe", gravador):
+            self.assertTrue(webcam.gravar_clipe(1, _env.FILES_ROOT / "clipe_teste.mp4"))
         t.join()
         self.assertEqual(_CapturaFalsa.abertas, 1)
         self.assertEqual(_CapturaFalsa.max_ao_mesmo_tempo, 1)

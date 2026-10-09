@@ -474,17 +474,21 @@ def alarme_evento_video(evento_id: int, request: Request, _: None = Depends(requ
     return StreamingResponse(repassar(), status_code=resp.status_code, headers=cabecalhos, media_type="video/mp4")
 
 
-# Capivaras da tela do vídeo do alarme (esperando / sem vídeo) — as mesmas
-# do mascote do desktop, até o Pedro desenhar o layout próprio dessa tela.
-_MASCOTE_MOBILE = {"esperando": "waiting", "sem-video": "confused"}
+# Capivaras da tela do vídeo do alarme: "esperando" é a arte do Pedro de
+# processando vídeo (gerar_mascote.gerar_processando); "sem vídeo" ainda é
+# a confusa do mascote do desktop.
+_MASCOTE_MOBILE = {
+    "esperando": Path("assets/alarme/processando.png"),
+    "sem-video": Path("assets/mascot/confused/0.png"),
+}
 
 
 @app.get("/mascote/{nome}.png")
 def mascote_png(nome: str) -> FileResponse:
-    pasta = _MASCOTE_MOBILE.get(nome)
-    if pasta is None:
+    arquivo = _MASCOTE_MOBILE.get(nome)
+    if arquivo is None:
         raise HTTPException(status_code=404)
-    return FileResponse(Path("assets/mascot") / pasta / "0.png", media_type="image/png")
+    return FileResponse(arquivo, media_type="image/png")
 
 
 @app.get("/api/webcam/frame")

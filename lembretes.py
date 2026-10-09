@@ -9,9 +9,9 @@ Avisa de três jeitos, cada um conferido a cada minuto:
   - Desktop: toast do Windows, na hora exata do lembrete (thread de fundo
     em widget.py, ver lembretes_checar_e_notificar).
   - Web Push: notificação de verdade no celular (push.py), mesmo com o
-    app fechado — dispara com antecedência configurável (padrão 1h antes,
-    ver LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS em config.py), não na hora
-    exata. Exige o celular ter aceitado notificações uma vez no /mobile.
+    app fechado — na hora do lembrete (dá pra adiantar com
+    LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS em config.py). Exige o celular ter
+    aceitado notificações uma vez no /mobile.
     Roda no relógio do servidor sempre ligado (relogio.py), não no widget.
   - Celular (banner): aparece no /mobile toda vez que abrir, futuros e
     vencidos juntos, até confirmar (ver db.listar_lembretes_pendentes) —

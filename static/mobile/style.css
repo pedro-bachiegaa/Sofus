@@ -688,6 +688,12 @@ button:disabled {
   color: var(--amber);
 }
 
+/* Sem isto o display:block abaixo ganha do atributo hidden e o player
+   preto aparecia junto com a capivara de espera. */
+#alarme-video[hidden] {
+  display: none;
+}
+
 #alarme-video {
   display: block;
   width: 100%;
@@ -720,7 +726,10 @@ button:disabled {
 }
 
 .alarme-espera[data-tipo="esperando"] img {
-  animation: alarme-capivara-espera 1.6s ease-in-out infinite;
+  /* Cena larga (capivara + painéis de processando): ocupa a largura. */
+  width: 70%;
+  max-width: 240px;
+  animation: alarme-capivara-espera 2.4s ease-in-out infinite;
 }
 
 .alarme-espera p {
@@ -730,7 +739,7 @@ button:disabled {
 
 @keyframes alarme-capivara-espera {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-6px); }
+  50% { transform: translateY(-3px); }
 }
 
 @media (prefers-reduced-motion: reduce) {

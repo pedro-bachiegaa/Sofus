@@ -1,13 +1,14 @@
-"""Sensor de movimento (PIR) ligado por Arduino via serial. Sketch fixo,
-já gravado no Arduino, que manda linhas de texto livre pela porta serial:
+"""Sensor de movimento (PIR) ligado por Arduino via serial. Sketch em
+arduino/sensor_presenca/ (gravado com ferramentas/gravar_arduino.ps1), que
+manda linhas de texto livre pela porta serial:
 
-  "Sistema ATIVADO" / "Sistema DESATIVADO"          — alternado pelo botão físico
+  "Sistema ATIVADO" / "Sistema DESATIVADO"          — botão físico ou comando
   "Sistema Desativado (Desligado manualmente)."     — repetida a cada ~500ms enquanto desligado
   "Movimento detectado" / "Nenhum movimento"         — leitura do PIR, só quando ligado
 
-O sketch não lê nada da serial (Serial.available() nunca é chamado), só
-escreve — por isso este módulo é só leitura, sem função pra mandar
-comando nenhum de volta pro Arduino.
+e aceita comandos, uma linha cada: LIGA, DESLIGA, ESTADO. Lembra
+ligado/desligado na EEPROM. Com o alarme armado e o sensor desligado, este
+módulo manda LIGA sozinho (_ligar_se_alarme_armado).
 
 100% em código, sem passar pelo Ollama (mesmo motivo de historico.py):
 estado de sensor em tempo real não pode virar algo que o modelo "lembra"
@@ -27,6 +28,7 @@ from typing import Callable
 from config import SOFOS_SERIAL_BAUD_RATE, SOFOS_SERIAL_PORT
 
 _RECONECTAR_SEGUNDOS = 5
+_CONFERIR_ALARME_SEGUNDOS = 10
 
 # O Arduino fica ligado numa máquina só (o notebook, desde 2026-10-04) —
 # SOFOS_SERIAL_PORT existe só nela. Quem abre a porta grava o estado no
@@ -114,6 +116,42 @@ def _processar_linha(linha: str) -> None:
     # sketch atual, nunca tenta adivinhar o significado de uma linha nova.
 
 
+def _ligar_se_alarme_armado(porta) -> None:
+    """Alarme armado (de qualquer máquina, ver db.alarme_esta_armado) com o
+    sensor desligado = o alarme não ia ver nada: liga pelo comando. O
+    sketch antigo ignora o comando — aí nada muda e o aviso de "sensor
+    desligado no botão" continua valendo."""
+    with _lock:
+        desligado = _estado["sistema_ativo"] is False
+    if not desligado:
+        return
+    try:
+        from db import alarme_esta_armado
+        if not alarme_esta_armado():
+            return
+        porta.write(b"LIGA\n")
+        print("[ARDUINO] alarme armado com o sensor desligado — mandei LIGA")
+    except Exception as exc:
+        print(f"[ARDUINO] não consegui ligar o sensor: {exc}")
+
+
+def _abrir_porta(serial):
+    """Abre a serial SEM ligar o DTR. O Arduino Uno reinicia quando o DTR
+    sobe, e o sketch volta com o sistema DESATIVADO (só o botão físico
+    liga — ele não lê comando nenhum da serial): cada reinício do servidor
+    desligava o sensor sem ninguém ver (visto em 05/10, com o alarme
+    armado e o Pedro fora de casa). Sem o reset não chega o "Sistema ..."
+    do boot, mas o sketch repete o estado a cada ~500 ms."""
+    porta = serial.Serial()
+    porta.port = SOFOS_SERIAL_PORT
+    porta.baudrate = SOFOS_SERIAL_BAUD_RATE
+    porta.timeout = 2
+    porta.dtr = False
+    porta.rts = False
+    porta.open()
+    return porta
+
+
 def _loop_leitura() -> None:
     import serial  # pyserial — só importado se SOFOS_SERIAL_PORT estiver configurado
 
@@ -126,13 +164,17 @@ def _loop_leitura() -> None:
     ultimo_erro_avisado: str | None = None
     while True:
         try:
-            with serial.Serial(SOFOS_SERIAL_PORT, SOFOS_SERIAL_BAUD_RATE, timeout=2) as porta:
+            with _abrir_porta(serial) as porta:
                 _atualizar(conectado=True)
                 print(f"[ARDUINO] conectado em {SOFOS_SERIAL_PORT} ({SOFOS_SERIAL_BAUD_RATE} baud)")
                 ultimo_erro_avisado = None
+                conferido_em = 0.0
                 while True:
                     if time.monotonic() - _salvo_em >= SINAL_DE_VIDA_SEGUNDOS:
                         _salvar_no_banco(forcar=True)  # sinal de vida pras outras máquinas
+                    if time.monotonic() - conferido_em >= _CONFERIR_ALARME_SEGUNDOS:
+                        conferido_em = time.monotonic()
+                        _ligar_se_alarme_armado(porta)
                     bruto = porta.readline()
                     if not bruto:
                         continue  # só timeout do readline, porta segue viva

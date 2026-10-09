@@ -2,10 +2,13 @@
 da capivara (JPEG, fundo preto, grade 6x3 + linha de miniaturas).
 
     python ferramentas/gerar_mascote.py "<folha.jpeg>" ["<perseguicao.jpeg>" ["<carinho.jpeg>"]]
+    python ferramentas/gerar_mascote.py --ouvir-falar "<ouvindo.jpeg>" "<falando.jpeg>"
+    python ferramentas/gerar_mascote.py --processando "<processando.jpeg>"
 
 A segunda imagem (opcional) é a da capivara policial — vira o estado
 "dragging", usado enquanto o mascote é arrastado (gerar_perseguicao). A
-terceira é a folha de reações a carinho (gerar_carinho).
+terceira é a folha de reações a carinho (gerar_carinho). "listening" e
+"speaking" vêm de artes próprias (gerar_ouvir_falar), não da folha.
 
 Pra cada estado escreve em assets/mascot/<estado>/:
     0.png          capivara inteira (fallback / prévia)
@@ -39,8 +42,7 @@ ESTADOS = {
     "error": (1, 4),
     "sleeping": (1, 0),
     "long": (2, 0),
-    "listening": (2, 1),
-    "speaking": (0, 1),
+    # "listening" e "speaking" vêm de artes próprias: gerar_ouvir_falar.
     "studying": (1, 2),   # livro
     "morning": (1, 1),    # café
     "mobile": (2, 2),     # tablet
@@ -432,7 +434,153 @@ def gerar_carinho(origem: Path):
         print(f"{nivel}/{nome:22} {x1 - x0}x{y1 - y0}  enfeites: {resumo}")
 
 
+# Artes próprias de ouvir/falar (capivara de fone apontando o microfone pro
+# usuário / no cenário de podcast). Coordenadas na imagem ORIGINAL; viram
+# coordenadas do recorte no camadas.json.
+#   escala: o mascote mede o lado maior da cena por lado*escala — são cenas
+#           largas, e com 1 a capivara ficaria pequena perto dos outros estados.
+#   deformacoes: regiões do corpo que o mascote.py mexe de leve, sem quadro
+#           novo (cabeça balançando, microfone reagindo à voz, pata
+#           gesticulando); "movimento" é o nome da função lá.
+OUVIR_FALAR = {
+    "listening": {
+        "escala": 1.45,
+        "olho": [746, 440, 784, 486],  # só um olho aparece (3/4); o detector achava parte do fone
+        "enfeites": "nivel",  # tracinhos acendem com o volume do microfone
+        "deformacoes": [
+            {"centro": [810, 440], "raio": 230, "pivo": [800, 690], "movimento": "cabeca_ouvindo"},
+            {"centro": [470, 500], "raio": 150, "pivo": [620, 560], "movimento": "microfone_ouvindo"},
+        ],
+    },
+    "speaking": {
+        "escala": 1.45,
+        "olho": [579, 377, 616, 421],
+        "enfeites": "nivel",  # tracinhos pulsam no ritmo da fala
+        "deformacoes": [
+            {"centro": [600, 370], "raio": 210, "pivo": [630, 610], "movimento": "cabeca_falando"},
+            {"centro": [655, 520], "raio": 80, "pivo": [600, 600], "movimento": "pata_falando"},
+            {"centro": [850, 460], "raio": 75, "pivo": [960, 420], "movimento": "microfone_falando"},
+        ],
+    },
+}
+
+
+def gerar_ouvir_falar(ouvindo: Path, falando: Path):
+    """Estados "listening" e "speaking" a partir das duas artes (JPEG com
+    fundo xadrez FALSO, como a da perseguição). Além do xadrez ligado às
+    bordas, tira as ilhas de xadrez presas em vãos fechados (dentro do arco
+    do fone, entre o braço do microfone e o notebook) — cinza neutro claro
+    e grande demais pra ser brilho do desenho."""
+    for estado, origem in (("listening", ouvindo), ("speaking", falando)):
+        cfg = OUVIR_FALAR[estado]
+        img = np.asarray(Image.open(origem).convert("RGB")).astype(np.float32)
+        h, w, _ = img.shape
+        lum = img.max(axis=2)
+        sat = lum - img.min(axis=2)
+        rot_n, n_n = ndimage.label((sat < 16) & (lum > 180))
+        tam_n = ndimage.sum(np.ones_like(rot_n), rot_n, range(1, n_n + 1))
+        ilhas = np.isin(rot_n, [i + 1 for i in range(n_n) if tam_n[i] > 80])
+        frente = _frente_sem_xadrez(img) & ~ilhas
+
+        rot, n = ndimage.label(frente)
+        tamanhos = ndimage.sum(frente, rot, range(1, n + 1))
+        ordem = [int(i) + 1 for i in np.argsort(-tamanhos) if tamanhos[i] >= 60]
+        corpo_id, enfeites = ordem[0], ordem[1:]
+
+        tudo = np.isin(rot, ordem)
+        ys, xs = np.where(tudo)
+        y0, x0 = max(0, ys.min() - PAD), max(0, xs.min() - PAD)
+        y1, x1 = min(h, ys.max() + 1 + PAD), min(w, xs.max() + 1 + PAD)
+        c = (slice(y0, y1), slice(x0, x1))
+
+        pasta = DESTINO / estado
+        pasta.mkdir(parents=True, exist_ok=True)
+        for velho in pasta.glob("*.png"):
+            velho.unlink()
+        Image.fromarray(np.dstack([img[c], _alpha_xadrez(tudo[c]) * 255]).astype(np.uint8), "RGBA").save(pasta / "0.png")
+
+        # Corpo SEM fill_holes: os vãos tirados acima têm que continuar vazados.
+        corpo = Image.fromarray(np.dstack([img[c], _alpha_xadrez((rot == corpo_id)[c]) * 255]).astype(np.uint8), "RGBA")
+        corpo.save(pasta / "corpo.png")
+        camadas = {
+            "largura": int(x1 - x0), "altura": int(y1 - y0), "corpo": "corpo.png",
+            "escala": cfg["escala"], "enfeites": [],
+            "deformacoes": [
+                {**d, "centro": [d["centro"][0] - int(x0), d["centro"][1] - int(y0)],
+                 "pivo": [d["pivo"][0] - int(x0), d["pivo"][1] - int(y0)]}
+                for d in cfg["deformacoes"]
+            ],
+        }
+        ox0, oy0, ox1, oy1 = cfg["olho"]
+        olhos = [(ox0 - int(x0), oy0 - int(y0), ox1 - int(x0), oy1 - int(y0))]
+        if olhos:
+            _fechar_olhos(corpo, olhos).save(pasta / "corpo_olhos_fechados.png")
+            camadas["corpo_olhos_fechados"] = "corpo_olhos_fechados.png"
+
+        for k, e in enumerate(enfeites):
+            peca, px, py, _ = _recortar_xadrez(img, rot == e, (x0, y0))
+            arquivo = f"deco_{k}.png"
+            peca.save(pasta / arquivo)
+            camadas["enfeites"].append({
+                "arquivo": arquivo, "x": px, "y": py, "tipo": _tipo_enfeite(img, rot == e), "animacao": cfg["enfeites"],
+            })
+        (pasta / "camadas.json").write_text(json.dumps(camadas, indent=2), encoding="utf-8")
+        print(f"{estado:10} cena {x1 - x0}x{y1 - y0}  olhos={'sim' if olhos else 'não'}  "
+              f"enfeites: {len(enfeites)}  ilhas de xadrez tiradas: {int(ilhas[c].sum())} px")
+
+
+def gerar_processando(origem: Path):
+    """Capivara "processando vídeo" da tela do vídeo do alarme no celular
+    (enquanto o PC grava o clipe) -> assets/alarme/processando.png, uma
+    imagem só (sem camadas: é página web, o CSS faz o movimento).
+
+    Mesmo fundo xadrez FALSO; o brilho azul em volta dos dois painéis foi
+    misturado com o xadrez no JPEG e sobrava pontilhado — descasca a borda
+    clara ali (menos o que é quente: capivara, papeizinhos) sem encostar
+    nos "!" azuis. Não tira ilhas claras de dentro: a miniatura do quarto
+    tem lençol branco."""
+    img = np.asarray(Image.open(origem).convert("RGB")).astype(np.float32)
+    r, b = img[..., 0], img[..., 2]
+    lum = img.max(axis=2)
+    sat = lum - img.min(axis=2)
+
+    def sem_poeira(m):
+        rot, n = ndimage.label(m)
+        tam = ndimage.sum(m, rot, range(1, n + 1))
+        return np.isin(rot, [i + 1 for i in range(n) if tam[i] >= 40])
+
+    f = sem_poeira(_frente_sem_xadrez(img))
+    claro = (lum > 150) & (sat < 80)
+    zona = np.zeros_like(f)
+    for x0, y0, x1, y1 in [(690, 95, 1005, 350), (960, 190, 1480, 555)]:  # os dois painéis
+        zona[y0:y1, x0:x1] = True
+    zona[85:205, 985:1150] = False  # os "!" azuis
+    brilho = zona & (lum > 120) & ~(r > b + 20)
+    for _ in range(25):
+        borda = f & ~ndimage.binary_erosion(f)
+        tirar = borda & (claro | brilho)
+        if not tirar.any():
+            break
+        f &= ~tirar
+    f = sem_poeira(f)
+
+    ys, xs = np.where(f)
+    c = (slice(ys.min() - 4, ys.max() + 5), slice(xs.min() - 4, xs.max() + 5))
+    im = Image.fromarray(np.dstack([img[c], _alpha_xadrez(f[c]) * 255]).astype(np.uint8), "RGBA")
+    im.thumbnail((720, 720), Image.LANCZOS)  # 2x do tamanho na tela do celular
+    destino = DESTINO.parent / "alarme" / "processando.png"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    im.save(destino, optimize=True)
+    print(f"processando {im.width}x{im.height} -> {destino}")
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "--processando":
+        gerar_processando(Path(sys.argv[2]))
+        sys.exit()
+    if sys.argv[1] == "--ouvir-falar":
+        gerar_ouvir_falar(Path(sys.argv[2]), Path(sys.argv[3]))
+        sys.exit()
     main(Path(sys.argv[1]))
     if len(sys.argv) > 2:
         gerar_perseguicao(Path(sys.argv[2]))

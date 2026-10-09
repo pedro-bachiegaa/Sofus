@@ -836,6 +836,10 @@ class JanelaFlutuante:
         # atributo local — ver comentário lá pro motivo).
         self._voz_mutado = False
         self._voz_muda_ate = 0.0
+        # Até quando o Sofos está esperando a pessoa falar (janela de graça
+        # da escuta contínua) — a capivara fica "ouvindo" até lá, inclusive
+        # depois que termina de falar o "Estou ouvindo." ou uma pergunta.
+        self._ouvindo_ate = 0.0
         # _tarefa_em_andamento (setado em _desabilitar_botoes/limpo em
         # _habilitar_botoes) e _em_mencao_pendencia (guard contra recursão
         # infinita: _mostrar chama _talvez_anexar_mencao_pendencia, que
@@ -941,7 +945,12 @@ class JanelaFlutuante:
             self._js("sofosStopAmp();")
             self._falando_resumo_do_dia = False
             if self.estado.atual in (Estado.SPEAKING, Estado.MORNING):
-                self.estado.definir(Estado.IDLE)
+                # Terminou de falar e a escuta segue esperando o pedido/a
+                # resposta: volta pra "ouvindo", não pra parada. (Só mexe se
+                # ainda está "falando" — se algo já trocou o estado, como uma
+                # interrupção que voltou a ouvir, não passa por cima.)
+                ouvindo = time.monotonic() < self._ouvindo_ate
+                self.estado.definir(Estado.LISTENING if ouvindo else Estado.IDLE)
 
     # ── Interface observando o estado (estado_sofos.py) ─────
 
@@ -1742,6 +1751,10 @@ class JanelaFlutuante:
                     try:
                         trecho_audio = captador.fila.get(timeout=0.3)
                     except queue.Empty:
+                        if grace_ate and time.monotonic() > grace_ate:
+                            grace_ate, graca_so_resposta_curta = 0.0, False
+                            if self.estado.atual is Estado.LISTENING:
+                                self.estado.definir(Estado.IDLE)  # ninguém falou: para de ouvir
                         continue
                 if self._voz_mutado:
                     continue
@@ -1781,13 +1794,14 @@ class JanelaFlutuante:
                 # das pessoas na sala virando pedidos, e um "eu acho que não"
                 # respondendo a pergunta da rotina).
                 grace_ate, graca_so_resposta_curta = 0.0, False
+                self._ouvindo_ate = 0.0
                 if not resto:
                     # Só disse "Sofos" sozinho — confirma em voz que está
                     # ouvindo (pedido do Pedro: sem isso ficava em silêncio
                     # total e não dava pra saber se funcionou) e abre a
                     # janela de graça pro pedido vir a seguir, de qualquer
                     # tamanho, sem repetir a palavra de ativação.
-                    grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
+                    grace_ate = self._ouvindo_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
                     self.estado.definir(Estado.LISTENING)
                     self._mostrar("sistema", "Sofos: Estou ouvindo...\n\n")
                     if VOZ_ATIVADA:
@@ -1810,8 +1824,10 @@ class JanelaFlutuante:
                     # rotina) — e aí só pra resposta curta. Contado a partir
                     # do fim da resposta, não do começo do áudio.
                     if self._esperando_resposta_curta():
-                        grace_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
+                        grace_ate = self._ouvindo_ate = time.monotonic() + VOZ_GRACE_SEGUNDOS
                         graca_so_resposta_curta = True
+                        if self.estado.atual not in (Estado.SPEAKING, Estado.MORNING):
+                            self.estado.definir(Estado.LISTENING)  # a pergunta já foi falada
         finally:
             # Espera o captador fechar o microfone de forma limpa (ver
             # fechar()) antes desta thread acabar.
@@ -1867,6 +1883,9 @@ class JanelaFlutuante:
 
         visto = voz.transcrever(trecho.audio, rapido=True, registrar=False)
         if palavra_ativacao.achar(visto):
+            # Chamou o Sofos: a capivara aponta o microfone enquanto o pedido
+            # é transcrito com qualidade (e enquanto espera o resto da fala).
+            self.estado.definir(Estado.LISTENING)
             return voz.transcrever(trecho.audio)
 
         if visto.strip():
@@ -1885,6 +1904,9 @@ class JanelaFlutuante:
         ultimo = -1.0
         while not self._parar_escuta.is_set():
             nivel = 0.0 if self._voz_mutado else round(captador.nivel, 2)
+            mascote_ = getattr(self, "mascote", None)  # a escuta pode subir antes do mascote
+            if mascote_ is not None:
+                mascote_.definir_nivel_microfone(nivel)  # microfone/tracinhos da capivara ouvindo
             if abs(nivel - ultimo) >= 0.03:
                 self._js_call("sofosSetNivelMic", nivel)
                 ultimo = nivel

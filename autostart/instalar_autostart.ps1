@@ -40,10 +40,13 @@ $config = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -MultipleInstances IgnoreNew
 $usuario = "$env:USERDOMAIN\$env:USERNAME"
-# Vigia: se o loop morrer do nada (aconteceu em 04/10, sem linha no log),
-# a cada 5 min a tarefa tenta subir de novo — IgnoreNew faz isso não fazer
-# nada enquanto o loop estiver vivo.
-$vigia = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
+# Vigia: se o loop morrer do nada (aconteceu várias vezes em 04/10, sem
+# linha no log), a cada 1 min a tarefa tenta subir de novo — IgnoreNew faz
+# isso não fazer nada enquanto o loop estiver vivo. StopAtDurationEnd vem
+# ligado por padrão ("parar as tarefas em execução no fim da repetição") e
+# não pode: a tarefa é o próprio servidor.
+$vigia = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+$vigia.Repetition.StopAtDurationEnd = $false
 
 if ($Notebook) {
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()

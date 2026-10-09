@@ -20,6 +20,7 @@ estado de "modo atual"."""
 
 import re
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -84,7 +85,16 @@ def _gravar_apos_deteccao(evento_id: int, momento: datetime) -> None:
         # A webcam do quarto está no PC: ele grava e salva na pasta dele
         # (Documentos\Sofos-Alarme, que vai pro OneDrive) — ver
         # gravar_clipe_local e a rota /api/alarme/clipe do app.py.
-        caminho_salvo = webcam.pedir_clipe_remoto(nome_arquivo, DURACAO_GRAVACAO_SEGUNDOS)
+        caminho_salvo = None
+        for tentativa in range(_TENTATIVAS_CLIPE_REMOTO):
+            if tentativa:
+                # PC fora do ar por um instante (o agente da câmera já caiu
+                # sem aviso; o vigia da tarefa sobe de novo em até 1 min) —
+                # um clipe que começa atrasado é melhor que nenhum.
+                time.sleep(_ESPERA_ENTRE_TENTATIVAS_CLIPE)
+            caminho_salvo = webcam.pedir_clipe_remoto(nome_arquivo, DURACAO_GRAVACAO_SEGUNDOS)
+            if caminho_salvo:
+                break
     else:
         caminho_salvo = gravar_clipe_local(nome_arquivo)
     if caminho_salvo:
@@ -92,6 +102,10 @@ def _gravar_apos_deteccao(evento_id: int, momento: datetime) -> None:
         print(f"[ALARME] gravação de {DURACAO_GRAVACAO_SEGUNDOS}s salva: {caminho_salvo}")
     else:
         print("[ALARME] não consegui gravar o clipe (câmera indisponível, em uso ou PC desligado)")
+
+
+_TENTATIVAS_CLIPE_REMOTO = 4
+_ESPERA_ENTRE_TENTATIVAS_CLIPE = 25  # 3 esperas = 75 s, cobre o vigia de 1 min
 
 
 _NOME_CLIPE = re.compile(r"^movimento_\d{8}_\d{6}\.mp4$")
@@ -117,7 +131,9 @@ def gravar_clipe_local(nome_arquivo: str) -> str | None:
 
 # Depois disso sem video_path, o clipe não vem mais (PC desligado, câmera
 # em uso...) — a gravação leva DURACAO_GRAVACAO_SEGUNDOS + abrir a câmera.
-_JANELA_GRAVACAO_SEGUNDOS = DURACAO_GRAVACAO_SEGUNDOS + 45
+_JANELA_GRAVACAO_SEGUNDOS = (
+    DURACAO_GRAVACAO_SEGUNDOS + 45 + (_TENTATIVAS_CLIPE_REMOTO - 1) * (_ESPERA_ENTRE_TENTATIVAS_CLIPE + 15)
+)
 
 
 def situacao_evento(evento: dict, agora: datetime | None = None) -> str:

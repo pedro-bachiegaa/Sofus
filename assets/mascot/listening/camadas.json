@@ -1,6 +1,70 @@
 {
-  "largura": 219,
-  "altura": 237,
+  "largura": 1026,
+  "altura": 620,
   "corpo": "corpo.png",
-  "enfeites": []
+  "escala": 1.45,
+  "enfeites": [
+    {
+      "arquivo": "deco_0.png",
+      "x": 770,
+      "y": 73,
+      "tipo": "amarelo",
+      "animacao": "nivel"
+    },
+    {
+      "arquivo": "deco_1.png",
+      "x": 3,
+      "y": 198,
+      "tipo": "amarelo",
+      "animacao": "nivel"
+    },
+    {
+      "arquivo": "deco_2.png",
+      "x": 791,
+      "y": 149,
+      "tipo": "amarelo",
+      "animacao": "nivel"
+    },
+    {
+      "arquivo": "deco_3.png",
+      "x": 61,
+      "y": 133,
+      "tipo": "amarelo",
+      "animacao": "nivel"
+    },
+    {
+      "arquivo": "deco_4.png",
+      "x": 29,
+      "y": 276,
+      "tipo": "amarelo",
+      "animacao": "nivel"
+    }
+  ],
+  "deformacoes": [
+    {
+      "centro": [
+        539,
+        207
+      ],
+      "raio": 230,
+      "pivo": [
+        529,
+        457
+      ],
+      "movimento": "cabeca_ouvindo"
+    },
+    {
+      "centro": [
+        199,
+        267
+      ],
+      "raio": 150,
+      "pivo": [
+        349,
+        327
+      ],
+      "movimento": "microfone_ouvindo"
+    }
+  ],
+  "corpo_olhos_fechados": "corpo_olhos_fechados.png"
 }
