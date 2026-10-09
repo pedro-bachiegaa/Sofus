@@ -115,6 +115,11 @@ class EmailArquivoRequest(BaseModel):
     path: str
 
 
+class NotificarRequest(BaseModel):
+    titulo: str
+    texto: str
+
+
 class PushSubscriptionKeys(BaseModel):
     p256dh: str
     auth: str
@@ -223,6 +228,22 @@ def tarefas_pessoais_pendentes(_: None = Depends(require_auth)) -> list[dict]:
 @app.post("/api/tarefas-pessoais/{tarefa_id}/concluir")
 def tarefas_pessoais_concluir(tarefa_id: int, _: None = Depends(require_auth)) -> dict:
     concluir_tarefa(tarefa_id)
+    return {"status": "ok"}
+
+
+@app.post("/api/notificar")
+def notificar(request: NotificarRequest, _: None = Depends(require_auth)) -> dict:
+    """Aviso de outro programa do Pedro rodando na mesma máquina (hoje a
+    Expansão/sala-futuro-alerta, que antes mandava tudo pelo Telegram):
+    entra no histórico do chat (celular) e vai como push. Só aceita sem
+    login vindo da própria máquina (require_auth libera loopback)."""
+    from push import enviar_push
+
+    titulo = request.titulo.strip() or "Sofos"
+    texto = request.texto.strip()
+    save_message("assistant", f"{titulo}\n\n{texto}" if texto else titulo)
+    corpo = texto if len(texto) <= 180 else texto[:177].rstrip() + "..."
+    enviar_push(titulo, corpo)
     return {"status": "ok"}
 
 
