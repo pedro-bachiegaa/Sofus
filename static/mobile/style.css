@@ -1092,6 +1092,60 @@ select.tf-campo[hidden] {
   background: var(--panel);
 }
 
+/* Próxima ação (tarefas_ia.py): tracejado = é sugestão, ainda não é dado. */
+.tf-ia {
+  margin: 0 0 0.9rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px dashed var(--amber-soft);
+  border-radius: 0.6rem;
+  background: rgba(224, 105, 26, 0.04);
+}
+
+.tf-ia[hidden],
+.tf-ia [hidden] {
+  display: none;
+}
+
+.tf-ia-rotulo {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+
+.tf-ia-rotulo::before {
+  content: "✦ ";
+}
+
+.tf-ia-texto {
+  margin: 0.3rem 0 0;
+  font-size: 0.98rem;
+  word-break: break-word;
+}
+
+.tf-ia .tf-campo {
+  margin-top: 0.35rem;
+}
+
+.tf-ia-motivo {
+  margin: 0.25rem 0 0;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+
+.tf-ia-acoes {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin-top: 0.5rem;
+}
+
+.tf-ia-acoes .tf-botao-p {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.82rem;
+}
+
 /* ── Abas ──────────────────────────────────────────────────── */
 
 .tabs {

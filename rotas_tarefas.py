@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+import tarefas_ia
 import tarefas_store
 import tasks
 from auth import require_auth
@@ -204,3 +205,27 @@ def nova_dependencia(tarefa_id: int, corpo: Dependencia) -> dict:
 def remover_dependencia(tarefa_id: int, depende_de: int) -> dict:
     _executar(tarefas_store.remover_dependencia, tarefa_id, depende_de)
     return tarefas_store.detalhe_tarefa(tarefa_id)
+
+
+# ── Próxima ação (tarefas_ia.py) ────────────────────────────────────────
+# Rota separada do detalhe de propósito: a IA leva ~1 s e a tela da tarefa
+# não pode esperar por ela pra abrir.
+class Aceite(BaseModel):
+    texto: str | None = None
+
+
+@router.get("/tarefas/{tarefa_id}/proxima-acao")
+def proxima_acao(tarefa_id: int) -> dict:
+    return {"proxima_acao": _executar(tarefas_ia.proxima_acao, tarefa_id)}
+
+
+@router.post("/tarefas/{tarefa_id}/proxima-acao/aceitar")
+def aceitar_proxima_acao(tarefa_id: int, corpo: Aceite) -> dict:
+    _executar(tarefas_ia.aceitar, tarefa_id, corpo.texto)
+    return tarefas_store.detalhe_tarefa(tarefa_id)
+
+
+@router.post("/tarefas/{tarefa_id}/proxima-acao/ignorar")
+def ignorar_proxima_acao(tarefa_id: int) -> dict:
+    _executar(tarefas_ia.ignorar, tarefa_id)
+    return {"status": "ok"}

@@ -11,7 +11,7 @@
     href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/mobile/style.css?v=14" />
+  <link rel="stylesheet" href="/static/mobile/style.css?v=15" />
   <link rel="manifest" href="/static/mobile/manifest.json" />
   <link rel="apple-touch-icon" href="/static/mobile/icons/sofos-sphere-180.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -176,6 +176,20 @@
           <p id="tf-d-datas" class="tf-d-datas"></p>
           <p id="tf-d-erro" class="error" hidden></p>
 
+          <!-- Próxima ação sugerida pela IA (tarefas_ia.py). Some quando
+               não há sugestão — não mostra "carregando" pra não poluir. -->
+          <div id="tf-d-ia" class="tf-ia" hidden>
+            <span class="tf-ia-rotulo">Próxima ação</span>
+            <p id="tf-d-ia-texto" class="tf-ia-texto"></p>
+            <input id="tf-d-ia-edicao" class="tf-campo" type="text" autocomplete="off" aria-label="Editar sugestão" hidden />
+            <p id="tf-d-ia-motivo" class="tf-ia-motivo"></p>
+            <div class="tf-ia-acoes">
+              <button type="button" id="tf-d-ia-aceitar" class="tf-botao-p">Virar subtarefa</button>
+              <button type="button" id="tf-d-ia-editar" class="tf-link">editar</button>
+              <button type="button" id="tf-d-ia-ignorar" class="tf-link">ignorar</button>
+            </div>
+          </div>
+
           <div class="tf-props">
             <label>Status
               <select id="tf-d-status" class="tf-campo">
@@ -274,7 +288,7 @@
   </main>
 
   <script src="/static/shared/holo-core.js"></script>
-  <script src="/static/mobile/tarefas.js?v=2"></script>
+  <script src="/static/mobile/tarefas.js?v=3"></script>
   <script src="/static/mobile/main.js?v=16"></script>
 </body>
 </html>

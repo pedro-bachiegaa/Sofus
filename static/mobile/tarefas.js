@@ -323,6 +323,13 @@
     comForm: document.getElementById("tf-d-com-form"),
     comInput: document.getElementById("tf-d-com-input"),
     erro: document.getElementById("tf-d-erro"),
+    ia: document.getElementById("tf-d-ia"),
+    iaTexto: document.getElementById("tf-d-ia-texto"),
+    iaEdicao: document.getElementById("tf-d-ia-edicao"),
+    iaMotivo: document.getElementById("tf-d-ia-motivo"),
+    iaAceitar: document.getElementById("tf-d-ia-aceitar"),
+    iaEditar: document.getElementById("tf-d-ia-editar"),
+    iaIgnorar: document.getElementById("tf-d-ia-ignorar"),
     voltar: document.getElementById("tf-d-voltar"),
     excluir: document.getElementById("tf-d-excluir"),
   };
@@ -366,7 +373,9 @@
     d.linkForm.hidden = true;
     d.comArquivo.value = "";
     d.comArquivoNome.textContent = "";
+    esconderProximaAcao();
     renderPartes(t);
+    agendarProximaAcao(0);
     listaView.hidden = true;
     detalheView.hidden = false;
     view.scrollIntoView({ block: "start" });
@@ -380,6 +389,8 @@
   }
 
   function fecharDetalhe() {
+    clearTimeout(timerProximaAcao);
+    esconderProximaAcao();
     detalheAberto = null;
     detalheView.hidden = true;
     listaView.hidden = false;
@@ -397,7 +408,83 @@
     for (const a of t.anexos) d.anexos.appendChild(itemAnexo(a, true));
     renderSubtarefas(t.subtarefas);
     renderTimeline(t.timeline);
+    // Mudou algo na tarefa: a sugestão pode ter ficado velha. Espera um
+    // pouco (várias edições seguidas = uma chamada só); o servidor só
+    // pergunta pra IA de novo se o contexto da tarefa mudou mesmo.
+    if (!d.iaEdicao.hidden) return;
+    agendarProximaAcao(2500);
   }
+
+  // ── Próxima ação (tarefas_ia.py) ──────────────────────────────────────
+  let timerProximaAcao = null;
+  let sugestaoAtual = null;
+
+  function esconderProximaAcao() {
+    sugestaoAtual = null;
+    d.ia.hidden = true;
+    d.iaEdicao.hidden = true;
+    d.iaTexto.hidden = false;
+    d.iaEditar.hidden = false;
+  }
+
+  function agendarProximaAcao(ms) {
+    clearTimeout(timerProximaAcao);
+    timerProximaAcao = setTimeout(carregarProximaAcao, ms);
+  }
+
+  async function carregarProximaAcao() {
+    const id = detalheAberto;
+    if (id === null) return;
+    let resposta;
+    try {
+      resposta = await api("GET", `/api/tarefas/${id}/proxima-acao`);
+    } catch {
+      return; // IA fora do ar: a tela segue sem sugestão
+    }
+    if (id !== detalheAberto || !d.iaEdicao.hidden) return; // trocou de tarefa ou está editando
+    const p = resposta.proxima_acao;
+    if (!p) {
+      esconderProximaAcao();
+      return;
+    }
+    sugestaoAtual = p.sugestao;
+    d.iaTexto.textContent = p.sugestao;
+    d.iaMotivo.textContent = p.motivo || "";
+    d.iaMotivo.hidden = !p.motivo;
+    d.ia.hidden = false;
+  }
+
+  d.iaEditar.addEventListener("click", () => {
+    d.iaEdicao.value = sugestaoAtual || "";
+    d.iaEdicao.hidden = false;
+    d.iaTexto.hidden = true;
+    d.iaEditar.hidden = true;
+    d.iaEdicao.focus();
+  });
+
+  d.iaAceitar.addEventListener("click", async () => {
+    const texto = d.iaEdicao.hidden ? sugestaoAtual : d.iaEdicao.value.trim();
+    if (!texto) return;
+    d.iaAceitar.disabled = true;
+    try {
+      const t = await api("POST", `/api/tarefas/${detalheAberto}/proxima-acao/aceitar`, { texto });
+      esconderProximaAcao();
+      renderPartes(t);
+    } catch (e) {
+      mostrarErro(e);
+    } finally {
+      d.iaAceitar.disabled = false;
+    }
+  });
+
+  d.iaIgnorar.addEventListener("click", async () => {
+    esconderProximaAcao();
+    try {
+      await api("POST", `/api/tarefas/${detalheAberto}/proxima-acao/ignorar`);
+    } catch {
+      // já sumiu da tela; na pior das hipóteses volta na próxima abertura
+    }
+  });
 
   // ── Lembretes (linhas de `tasks` ligadas à tarefa) ────────────────────
   function renderLembretes(lembretes, concluida) {
