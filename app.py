@@ -24,9 +24,7 @@ from db import (
     init_db,
     init_downloads_db,
     init_eventos_alarme_db,
-    concluir_tarefa,
     listar_lembretes_pendentes,
-    listar_tarefas_pendentes,
     listar_tasks_ativas,
     log_access,
     salvar_subscription_push,
@@ -36,6 +34,8 @@ from files import list_files_entries, resolve_path
 from knowledge import count_knowledge_chunks, init_knowledge_db
 from llm_client import is_model_online, stream_reply
 from memory import remember_fact
+import tarefas_store
+from rotas_tarefas import router as rotas_tarefas
 from tasks import cancelar_task, concluir_task_manualmente
 from tts import synthesize_speech
 from webcam import (
@@ -78,6 +78,9 @@ init_auth_db()
 init_access_log_db()
 init_downloads_db()
 init_eventos_alarme_db()
+# Cria as colunas/tabelas novas das tarefas e transforma as "Agendadas"
+# antigas em tarefas da lista única (ver tarefas_store.py) — idempotente.
+tarefas_store.vincular_agendadas_soltas()
 # Só sobe a thread se SOFOS_SERIAL_PORT estiver configurado; se o widget
 # (processo separado, ver widget.py) já estiver rodando na mesma máquina
 # e segurando a porta COM, esta thread fica só tentando reconectar sem
@@ -91,6 +94,7 @@ alarme.desarmar_ao_iniciar()
 relogio.iniciar()
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
+app.include_router(rotas_tarefas)
 
 
 class ChatRequest(BaseModel):
@@ -217,17 +221,16 @@ def tasks_cancelar(task_id: int, _: None = Depends(require_auth)) -> dict:
     return {"status": "ok", "mensagem": mensagem}
 
 
+# Rotas antigas da "Lista" — a tela nova usa /api/tarefas (rotas_tarefas.py);
+# estas ficam só pra uma aba do celular ainda aberta com o JS antigo.
 @app.get("/api/tarefas-pessoais")
 def tarefas_pessoais_pendentes(_: None = Depends(require_auth)) -> list[dict]:
-    """Lista sem prazo (tarefas_pessoais.py — "adiciona X nas minhas
-    tarefas"), separada do Task Manager acima: sem horário nem
-    recorrência, só texto + concluir."""
-    return listar_tarefas_pendentes()
+    return [{**t, "texto": t["titulo"]} for t in tarefas_store.listar_tarefas_pendentes()]
 
 
 @app.post("/api/tarefas-pessoais/{tarefa_id}/concluir")
 def tarefas_pessoais_concluir(tarefa_id: int, _: None = Depends(require_auth)) -> dict:
-    concluir_tarefa(tarefa_id)
+    tarefas_store.concluir_tarefa(tarefa_id)
     return {"status": "ok"}
 
 

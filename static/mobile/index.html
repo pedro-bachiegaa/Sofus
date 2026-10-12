@@ -11,7 +11,7 @@
     href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/mobile/style.css?v=12" />
+  <link rel="stylesheet" href="/static/mobile/style.css?v=13" />
   <link rel="manifest" href="/static/mobile/manifest.json" />
   <link rel="apple-touch-icon" href="/static/mobile/icons/sofos-sphere-180.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -121,11 +121,115 @@
         <div id="lembretes-lista"></div>
       </div>
 
+      <!-- Tarefas: lista única (tarefas_store.py) + detalhes da tarefa
+           aberta. Comportamento todo em tarefas.js. -->
       <div id="tarefas-view" hidden>
-        <h3 class="tarefas-secao">Lista</h3>
-        <div id="tarefas-pessoais-lista"></div>
-        <h3 class="tarefas-secao">Agendadas</h3>
-        <div id="tarefas-lista"></div>
+        <div id="tf-lista-view">
+          <form id="tf-nova-form" class="tf-linha">
+            <input id="tf-nova-input" class="tf-campo" type="text" placeholder="Nova tarefa..." autocomplete="off" />
+            <button type="submit" class="tf-botao-p" aria-label="Adicionar tarefa">+</button>
+          </form>
+          <div class="tf-linha">
+            <input id="tf-busca" class="tf-campo" type="search" placeholder="Buscar..." autocomplete="off" />
+            <button type="button" id="tf-filtros-botao" class="tf-botao-s">Filtros</button>
+          </div>
+          <div id="tf-filtros" class="tf-filtros" hidden>
+            <select id="tf-filtro-status" class="tf-campo">
+              <option value="">Status</option>
+              <option value="a_fazer">A fazer</option>
+              <option value="em_andamento">Em andamento</option>
+              <option value="bloqueada">Bloqueada</option>
+            </select>
+            <select id="tf-filtro-prioridade" class="tf-campo">
+              <option value="">Prioridade</option>
+              <option value="alta">Alta</option>
+              <option value="media">Média</option>
+              <option value="baixa">Baixa</option>
+            </select>
+            <select id="tf-filtro-categoria" class="tf-campo">
+              <option value="">Categoria</option>
+            </select>
+            <select id="tf-filtro-prazo" class="tf-campo">
+              <option value="">Prazo</option>
+              <option value="atrasadas">Atrasadas</option>
+              <option value="hoje">Hoje</option>
+              <option value="semana">Próximos 7 dias</option>
+              <option value="sem">Sem prazo</option>
+            </select>
+            <select id="tf-ordem" class="tf-campo tf-filtros-ordem">
+              <option value="prioridade">Ordenar: prioridade</option>
+              <option value="vencimento">Ordenar: vencimento</option>
+              <option value="criacao">Ordenar: mais recentes</option>
+            </select>
+          </div>
+          <div id="tf-lista" class="tf-lista"></div>
+          <button type="button" id="tf-concluidas-botao" class="tf-secao-botao">Concluídas</button>
+          <div id="tf-concluidas" class="tf-lista"></div>
+        </div>
+
+        <div id="tf-detalhe-view" hidden>
+          <div class="tf-detalhe-topo">
+            <button type="button" id="tf-d-voltar" class="tf-botao-s">‹ Tarefas</button>
+            <button type="button" id="tf-d-excluir" class="tf-link tf-perigo">excluir</button>
+          </div>
+          <input id="tf-d-titulo" class="tf-campo tf-d-titulo" type="text" aria-label="Título" />
+          <p id="tf-d-datas" class="tf-d-datas"></p>
+          <p id="tf-d-erro" class="error" hidden></p>
+
+          <div class="tf-props">
+            <label>Status
+              <select id="tf-d-status" class="tf-campo">
+                <option value="a_fazer">A fazer</option>
+                <option value="em_andamento">Em andamento</option>
+                <option value="bloqueada">Bloqueada</option>
+                <option value="concluida">Concluída</option>
+              </select>
+            </label>
+            <label>Prioridade
+              <select id="tf-d-prioridade" class="tf-campo">
+                <option value="alta">Alta</option>
+                <option value="media">Média</option>
+                <option value="baixa">Baixa</option>
+              </select>
+            </label>
+            <label>Categoria
+              <input id="tf-d-categoria" class="tf-campo" type="text" list="tf-categorias" placeholder="Nenhuma" autocomplete="off" />
+            </label>
+            <label>Prazo
+              <span class="tf-prazo">
+                <input id="tf-d-prazo-data" class="tf-campo" type="date" />
+                <input id="tf-d-prazo-hora" class="tf-campo" type="time" />
+                <button type="button" id="tf-d-prazo-limpar" class="tf-mini" aria-label="Tirar prazo">×</button>
+              </span>
+            </label>
+          </div>
+          <datalist id="tf-categorias"></datalist>
+
+          <textarea id="tf-d-descricao" class="tf-campo tf-d-descricao" rows="3" placeholder="Descrição: objetivo, detalhes..."></textarea>
+
+          <section id="tf-d-lembretes-secao" class="tf-secao" hidden>
+            <h3 class="tarefas-secao">Lembretes</h3>
+            <ul id="tf-d-lembretes" class="tf-d-lembretes"></ul>
+          </section>
+
+          <section class="tf-secao">
+            <h3 class="tarefas-secao">Subtarefas <span id="tf-d-sub-progresso"></span></h3>
+            <ul id="tf-d-subtarefas" class="tf-subtarefas"></ul>
+            <form id="tf-d-sub-form" class="tf-linha">
+              <input id="tf-d-sub-input" class="tf-campo" type="text" placeholder="Nova subtarefa..." autocomplete="off" />
+              <button type="submit" class="tf-botao-p" aria-label="Adicionar subtarefa">+</button>
+            </form>
+          </section>
+
+          <section class="tf-secao">
+            <h3 class="tarefas-secao">Atualizações</h3>
+            <ul id="tf-d-timeline" class="tf-timeline"></ul>
+            <form id="tf-d-com-form" class="tf-com-form">
+              <textarea id="tf-d-com-input" class="tf-campo" rows="2" placeholder="Escreva uma atualização..."></textarea>
+              <button type="submit" class="tf-botao-p">Publicar</button>
+            </form>
+          </section>
+        </div>
       </div>
 
       <button id="logout-button" type="button">Encerrar sessão</button>
@@ -133,6 +237,7 @@
   </main>
 
   <script src="/static/shared/holo-core.js"></script>
-  <script src="/static/mobile/main.js?v=14"></script>
+  <script src="/static/mobile/tarefas.js?v=1"></script>
+  <script src="/static/mobile/main.js?v=15"></script>
 </body>
 </html>

@@ -709,57 +709,9 @@ def esta_em_periodo_suspenso(data_iso: str) -> bool:
     return row is not None
 
 
-# ── Lista de tarefas sem prazo (tarefas_pessoais.py) ─────────────────────
-# Diferente de lembretes.py: sem hora nenhuma, só "adiciona/tira da
-# lista" — cobre o "lembra que X" que o lembretes.py rejeita de propósito
-# por não ter horário (ver eh_pedido_de_lembrete).
-
-
-def init_tarefas_pessoais_db() -> None:
-    conn = get_connection()
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS tarefas_pessoais (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            texto TEXT NOT NULL,
-            criado_em TEXT NOT NULL,
-            concluida INTEGER NOT NULL DEFAULT 0
-        )
-        """
-    )
-    conn.commit()
-    conn.close()
-
-
-def adicionar_tarefa(texto: str) -> int:
-    init_tarefas_pessoais_db()
-    conn = get_connection()
-    cursor = conn.execute(
-        "INSERT INTO tarefas_pessoais (texto, criado_em) VALUES (?, ?)",
-        (texto, _now()),
-    )
-    conn.commit()
-    novo_id = cursor.lastrowid
-    conn.close()
-    return novo_id
-
-
-def listar_tarefas_pendentes(limite: int = 50) -> list[dict]:
-    init_tarefas_pessoais_db()
-    conn = get_connection()
-    rows = conn.execute(
-        "SELECT id, texto FROM tarefas_pessoais WHERE concluida = 0 ORDER BY id ASC LIMIT ?",
-        (limite,),
-    ).fetchall()
-    conn.close()
-    return [dict(row) for row in rows]
-
-
-def concluir_tarefa(tarefa_id: int) -> None:
-    conn = get_connection()
-    conn.execute("UPDATE tarefas_pessoais SET concluida = 1 WHERE id = ?", (tarefa_id,))
-    conn.commit()
-    conn.close()
+# ── Lista de tarefas (tarefas_pessoais) ─────────────────────────────────
+# Mora em tarefas_store.py desde que virou o gerenciador de tarefas
+# completo (status, prioridade, subtarefas, timeline...).
 
 
 # ── Permission Manager (permissions.py) ──────────────────────────────────
@@ -903,6 +855,12 @@ def init_tasks_db() -> None:
         conn.execute("ALTER TABLE tasks ADD COLUMN trigger_data TEXT")
     except sqlite3.OperationalError:
         pass  # coluna já existe
+    # tarefa_id: a tarefa da lista (tarefas_store.py) a que este aviso
+    # pertence — desde 2026-10-11 toda linha daqui é o lembrete de uma tarefa.
+    try:
+        conn.execute("ALTER TABLE tasks ADD COLUMN tarefa_id INTEGER")
+    except sqlite3.OperationalError:
+        pass  # coluna já existe
     conn.commit()
     conn.close()
 
@@ -917,13 +875,14 @@ def criar_task(
     actions: str = '["notification"]',
     trigger_type: str = "time",
     trigger_data: str | None = None,
+    tarefa_id: int | None = None,
 ) -> int:
     init_tasks_db()
     conn = get_connection()
     cursor = conn.execute(
-        "INSERT INTO tasks (title, description, status, priority, created_at, due_at, recurrence, source, actions, trigger_type, trigger_data) "
-        "VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
-        (title, description, priority, _now(), due_at, recurrence, source, actions, trigger_type, trigger_data),
+        "INSERT INTO tasks (title, description, status, priority, created_at, due_at, recurrence, source, actions, trigger_type, trigger_data, tarefa_id) "
+        "VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (title, description, priority, _now(), due_at, recurrence, source, actions, trigger_type, trigger_data, tarefa_id),
     )
     conn.commit()
     novo_id = cursor.lastrowid

@@ -50,6 +50,7 @@ from db import (
     tasks_aguardando_evento,
     tasks_vencidas,
 )
+import tarefas_store
 from lembretes import DIAS_SEMANA, interpretar_pedido, resolver_referencia_de_dia
 from tarefas import variar
 
@@ -211,6 +212,20 @@ def _extrair_prioridade(texto: str) -> tuple[str, str]:
 
 
 # ── Criar tarefa (chat) ──────────────────────────────────────────────────
+def _criar_tarefa_com_lembrete(titulo: str, prioridade: str, prazo: datetime | None, **task) -> int:
+    """Desde a lista única (tarefas_store.py), o que o chat cria aqui é uma
+    TAREFA da lista, e a linha de `tasks` vira o lembrete dela (scheduler,
+    recorrência e evento continuam todos daqui). O número que o Pedro vê
+    (#N) é o da tarefa, o mesmo da tela."""
+    tarefa_id = tarefas_store.criar_tarefa(
+        titulo,
+        prioridade=tarefas_store.PRIORIDADE_DE_TASK.get(prioridade, "media"),
+        prazo=prazo.isoformat(timespec="minutes") if prazo else None,
+    )
+    _criar_task_db(title=titulo, priority=prioridade, tarefa_id=tarefa_id, **task)
+    return tarefa_id
+
+
 _GATILHO_CRIAR_TASK = re.compile(
     r"\b(cria|criar|crie|nova|novo|adiciona|adicione|adicionar|agenda|agende|agendar)\s+"
     r"(uma\s+|um\s+)?tarefa\b",
@@ -257,18 +272,19 @@ def resolver_criar_task(texto: str, source: str = "chat") -> str:
     titulo, quando, recorrencia, prioridade = resultado
 
     recurrence_json = json.dumps(recorrencia) if recorrencia else None
-    task_id = _criar_task_db(
-        title=titulo,
+    task_id = _criar_tarefa_com_lembrete(
+        titulo,
+        prioridade,
+        prazo=None if recorrencia else quando,
         due_at=quando.isoformat(),
         recurrence=recurrence_json,
-        priority=prioridade,
         source=source,
     )
     # tasks.py não passa pelo Tool Registry (roteador determinístico
     # próprio, sem tool-calling do Ollama) — por isso o Context Manager é
     # alimentado direto aqui, no ponto real de sucesso (task_id só existe
     # se o INSERT no Task Store deu certo), não em tools_registry.py.
-    context_manager.update_from_result("task", "task", str(task_id), {"id": task_id, "title": titulo})
+    context_manager.update_from_result("task", "tarefa", str(task_id), {"id": task_id, "title": titulo})
     return variar(
         f"Tarefa #{task_id} criada: {titulo}, {_formatar_quando(quando)}{_formatar_recorrencia(recorrencia)}.",
         f"Beleza, tarefa #{task_id} — {titulo}, {_formatar_quando(quando)}{_formatar_recorrencia(recorrencia)}.",
@@ -322,8 +338,10 @@ def resolver_lembrete_diario(texto: str, source: str = "chat") -> str:
 
     agora = datetime.now()
     recorrencia = {"tipo": "diaria"}
-    task_id = _criar_task_db(
-        title=titulo,
+    task_id = _criar_tarefa_com_lembrete(
+        titulo,
+        "normal",
+        prazo=None,
         due_at=agora.isoformat(),  # já vencida de propósito — dispara no próximo tick do scheduler
         recurrence=json.dumps(recorrencia),
         source=source,
@@ -362,12 +380,12 @@ def resolver_listar_tasks() -> str:
             gatilho = _formatar_gatilho_evento(
                 dados.get("evento", "chegada"), dados.get("local", "casa"), datetime.fromisoformat(t["due_at"])
             )
-            linhas.append(f"#{t['id']} {t['title']} — {gatilho}")
+            linhas.append(f"#{t.get('tarefa_id') or t['id']} {t['title']} — {gatilho}")
         else:
             quando = datetime.fromisoformat(t["due_at"])
             recorrencia = json.loads(t["recurrence"]) if t["recurrence"] else None
             linhas.append(
-                f"#{t['id']} {t['title']} — {_formatar_quando(quando)}{_formatar_recorrencia(recorrencia)}"
+                f"#{t.get('tarefa_id') or t['id']} {t['title']} — {_formatar_quando(quando)}{_formatar_recorrencia(recorrencia)}"
             )
     if len(linhas) == 1:
         return f"Você tem 1 tarefa agendada: {linhas[0]}."
@@ -396,10 +414,16 @@ def eh_pedido_de_cancelar_task(texto: str) -> bool:
 
 
 def resolver_cancelar_task(texto: str) -> str:
-    task_id = interpretar_pedido_de_cancelar_task(texto)
-    if task_id is None:
+    numero = interpretar_pedido_de_cancelar_task(texto)
+    if numero is None:
         return "Não entendi qual tarefa cancelar — diz o número, tipo 'cancela a tarefa 5'."
-    return cancelar_task(task_id)
+    # O número que aparece na tela e nas respostas do chat é o da tarefa da
+    # lista (tarefas_store) — cancelar tira ela da lista junto com os avisos.
+    tarefa = tarefas_store.obter_tarefa(numero)
+    if tarefa is not None:
+        tarefas_store.excluir_tarefa(numero)
+        return f"Tarefa #{numero} ({tarefa['titulo']}) cancelada."
+    return cancelar_task(numero)
 
 
 # ── Tarefas por EVENTO ("quando eu chegar em casa...") ──────────────────
@@ -524,10 +548,11 @@ def resolver_criar_task_evento(texto: str, source: str = "chat") -> str:
     titulo, evento, local, nao_antes, prioridade, recorrente = resultado
 
     trigger_data = json.dumps({"evento": evento, "local": local, "recorrente": recorrente})
-    task_id = _criar_task_db(
-        title=titulo,
+    task_id = _criar_tarefa_com_lembrete(
+        titulo,
+        prioridade,
+        prazo=None,
         due_at=nao_antes.isoformat(),
-        priority=prioridade,
         source=source,
         trigger_type="event",
         trigger_data=trigger_data,
@@ -710,6 +735,8 @@ def checar_tasks_e_executar() -> None:
         except Exception as exc:
             marcar_task_falhou(task["id"], str(exc))
             continue
+        if task.get("tarefa_id"):
+            tarefas_store.registrar_evento(task["tarefa_id"], "Lembrete disparado", {"tipo": "lembrete_disparado"})
 
         recorrencia = json.loads(task["recurrence"]) if task["recurrence"] else None
         if recorrencia is None:

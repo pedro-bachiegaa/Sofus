@@ -6,7 +6,8 @@ lembretes.py, que exige horário marcado. Detecção 100% determinística
 
 import re
 
-from db import adicionar_tarefa, concluir_tarefa, listar_tarefas_pendentes
+import context_manager
+from tarefas_store import concluir_tarefa, criar_tarefa, formatar_prazo, listar_tarefas_pendentes
 
 # "lista"/"tarefa" é o substantivo-âncora — sem ele, nenhuma das três
 # funções abaixo dispara, então frases soltas tipo "comprar ração" sozinha
@@ -65,7 +66,8 @@ def resolver_adicionar_tarefa(texto: str) -> str:
     conteudo = _limpar_texto(texto, _VERBO_ADICIONAR)
     if not conteudo:
         return "Entendi que é pra lista, mas não peguei o que — pode repetir?"
-    adicionar_tarefa(conteudo)
+    tarefa_id = criar_tarefa(conteudo)
+    context_manager.update_from_result("task", "tarefa", str(tarefa_id), {"id": tarefa_id, "title": conteudo})
     return f"Adicionei '{conteudo}' na lista."
 
 
@@ -73,7 +75,10 @@ def resolver_listar_tarefas() -> str:
     pendentes = listar_tarefas_pendentes()
     if not pendentes:
         return "Sua lista de tarefas está vazia."
-    itens = [t["texto"] for t in pendentes]
+    itens = [
+        f"{t['titulo']} (até {formatar_prazo(t['prazo'])}{', atrasada' if t['atrasada'] else ''})" if t["prazo"] else t["titulo"]
+        for t in pendentes
+    ]
     if len(itens) == 1:
         return f"Você tem 1 tarefa na lista — {itens[0]}."
     return f"Você tem {len(itens)} tarefas na lista: " + "; ".join(itens) + "."
@@ -97,13 +102,13 @@ def resolver_concluir_tarefa(texto: str) -> str:
         return "Entendi que é pra tirar da lista, mas não peguei qual — pode repetir?"
 
     pendentes = listar_tarefas_pendentes()
-    candidatos = [t for t in pendentes if busca in _normalizar(t["texto"])]
+    candidatos = [t for t in pendentes if busca in _normalizar(t["titulo"])]
     if not candidatos:
         palavras = busca.split()
-        candidatos = [t for t in pendentes if all(p in _normalizar(t["texto"]) for p in palavras)]
+        candidatos = [t for t in pendentes if all(p in _normalizar(t["titulo"]) for p in palavras)]
     if not candidatos:
         return f"Não achei nada na lista parecido com '{busca}'."
 
-    tarefa = min(candidatos, key=lambda t: len(t["texto"]))
+    tarefa = min(candidatos, key=lambda t: len(t["titulo"]))
     concluir_tarefa(tarefa["id"])
-    return f"Tirei '{tarefa['texto']}' da lista."
+    return f"Tirei '{tarefa['titulo']}' da lista."

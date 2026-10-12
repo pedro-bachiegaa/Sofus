@@ -118,6 +118,19 @@ def _validar_recurso(item: context_manager.ContextItem) -> bool:
             return False
         return True
 
+    # Tarefa da lista (tarefas_store.py) — "essa tarefa" no chat.
+    if item.resource_type == "tarefa":
+        import tarefas_store
+
+        try:
+            tarefa_id = int(item.resource_id)
+        except (TypeError, ValueError):
+            return False
+        if tarefas_store.obter_tarefa(tarefa_id) is None:
+            print(f"[REFERENCE] recurso inválido: tarefa #{tarefa_id} não existe mais")
+            return False
+        return True
+
     return True
 
 
