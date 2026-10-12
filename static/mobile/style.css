@@ -926,6 +926,172 @@ input[type="time"].tf-campo {
   gap: 0.45rem;
 }
 
+/* Fase 3: lembretes editáveis, dependências e anexos na tarefa aberta. */
+input[type="datetime-local"].tf-campo {
+  color-scheme: dark;
+}
+
+.tf-d-lem-data {
+  margin: -0.2rem 0 0.6rem;
+}
+
+.tf-d-lem-data[hidden],
+.tf-linha[hidden],
+.tf-preview[hidden],
+.tf-d-bloqueia[hidden],
+select.tf-campo[hidden] {
+  display: none;
+}
+
+.tf-lembrete,
+.tf-dep,
+.tf-anexo {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.15rem 0;
+}
+
+.tf-lembrete-texto {
+  flex: 1;
+  min-width: 0;
+}
+
+.tf-lembrete .tf-mini,
+.tf-dep .tf-mini,
+.tf-anexo .tf-mini {
+  width: 1.6rem;
+  height: 1.6rem;
+  border-color: transparent;
+}
+
+.tf-lembrete-edicao {
+  margin: 0.2rem 0;
+}
+
+.tf-deps,
+.tf-anexos {
+  list-style: none;
+  margin: 0 0 0.6rem;
+  padding: 0;
+}
+
+.tf-dep-nome,
+.tf-anexo-nome {
+  flex: 1;
+  min-width: 0;
+  padding: 0.2rem 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 0.92rem;
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tf-dep-nome:hover,
+.tf-anexo-nome:hover {
+  transform: none;
+  box-shadow: none;
+  color: var(--amber);
+}
+
+.tf-dep-status,
+.tf-anexo-tamanho {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-dim);
+}
+
+.tf-dep-feita .tf-dep-nome {
+  color: var(--text-dim);
+  text-decoration: line-through;
+}
+
+.tf-d-bloqueia {
+  margin: 0.45rem 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.tf-meta-aguarda {
+  color: var(--gold);
+}
+
+.tf-com-anexos {
+  margin: 0.35rem 0 0;
+}
+
+.tf-com-anexos .tf-anexo-nome {
+  font-size: 0.85rem;
+}
+
+/* Input de arquivo invisível dentro do <label> (display:none nem sempre
+   abre o seletor no Safari do iPhone). */
+.tf-arquivo {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.tf-arquivo input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tf-com-rodape {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+}
+
+.tf-com-arquivo-nome {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--amber);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tf-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(4, 3, 2, 0.92);
+}
+
+.tf-preview img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 0.5rem;
+}
+
+.tf-preview .tf-mini {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 0.8rem);
+  right: 0.8rem;
+  background: var(--panel);
+}
+
 /* ── Abas ──────────────────────────────────────────────────── */
 
 .tabs {

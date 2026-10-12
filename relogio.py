@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import rotina
+import tarefas_avisos
 from agenda import sincronizar_lembretes_agenda
 from backup_banco import fazer_backup
 from config import DB_PATH, SERVIDOR_PRINCIPAL
@@ -53,6 +54,7 @@ _CHECAGENS = (
     ("financas", sincronizar_lembretes_contas_fixas),
     ("agenda", sincronizar_lembretes_agenda),
     ("tasks", checar_tasks_e_executar),
+    ("tarefas_avisos", tarefas_avisos.checar_e_avisar),
     ("rotina", rotina.reconciliar_hoje),
     ("backup", _backup_diario),
 )

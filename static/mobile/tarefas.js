@@ -109,9 +109,12 @@
   }
   window.formatarQuandoTarefa = formatarQuandoTarefa;
 
+  // corpo FormData = upload de anexo: o navegador põe o Content-Type
+  // multipart com o boundary sozinho.
   async function api(metodo, caminho, corpo) {
-    const opcoes = { method: metodo, headers: authHeaders(corpo ? { "Content-Type": "application/json" } : {}) };
-    if (corpo) opcoes.body = JSON.stringify(corpo);
+    const ehForm = corpo instanceof FormData;
+    const opcoes = { method: metodo, headers: authHeaders(corpo && !ehForm ? { "Content-Type": "application/json" } : {}) };
+    if (corpo) opcoes.body = ehForm ? corpo : JSON.stringify(corpo);
     const resposta = await fetch(caminho, opcoes);
     if (!resposta.ok) {
       let detalhe = "";
@@ -195,6 +198,9 @@
       if (t.atrasada) meta.appendChild(el("span", "tag-atrasado", "atrasada"));
     }
     if (t.lembrete) meta.appendChild(el("span", "tf-meta-lembrete", `⏰ ${formatarQuandoTarefa(t.lembrete)}`));
+    if (t.aguardando && t.aguardando.length) {
+      meta.appendChild(el("span", "tf-meta-aguarda", `aguarda ${t.aguardando.map((id) => `#${id}`).join(", ")}`));
+    }
     if (t.categoria) meta.appendChild(el("span", "tf-meta-cat", t.categoria));
     if (t.subtarefas_total) meta.appendChild(progresso(t.subtarefas_feitas, t.subtarefas_total));
     if (meta.children.length) corpo.appendChild(meta);
@@ -291,8 +297,24 @@
     prazoLimpar: document.getElementById("tf-d-prazo-limpar"),
     descricao: document.getElementById("tf-d-descricao"),
     datas: document.getElementById("tf-d-datas"),
-    lembretesSecao: document.getElementById("tf-d-lembretes-secao"),
     lembretes: document.getElementById("tf-d-lembretes"),
+    lemForm: document.getElementById("tf-d-lem-form"),
+    lemInput: document.getElementById("tf-d-lem-input"),
+    lemCalendario: document.getElementById("tf-d-lem-calendario"),
+    lemData: document.getElementById("tf-d-lem-data"),
+    deps: document.getElementById("tf-d-deps"),
+    depAdd: document.getElementById("tf-d-dep-add"),
+    bloqueia: document.getElementById("tf-d-bloqueia"),
+    anexos: document.getElementById("tf-d-anexos"),
+    anexoInput: document.getElementById("tf-d-anexo-input"),
+    linkBotao: document.getElementById("tf-d-link-botao"),
+    linkForm: document.getElementById("tf-d-link-form"),
+    linkInput: document.getElementById("tf-d-link-input"),
+    comArquivo: document.getElementById("tf-d-com-arquivo"),
+    comArquivoNome: document.getElementById("tf-d-com-arquivo-nome"),
+    preview: document.getElementById("tf-preview"),
+    previewImg: document.getElementById("tf-preview-img"),
+    previewFechar: document.getElementById("tf-preview-fechar"),
     subProgresso: document.getElementById("tf-d-sub-progresso"),
     subtarefas: document.getElementById("tf-d-subtarefas"),
     subForm: document.getElementById("tf-d-sub-form"),
@@ -337,6 +359,13 @@
     d.erro.hidden = true;
     d.subInput.value = "";
     d.comInput.value = "";
+    d.lemInput.value = "";
+    d.lemData.value = "";
+    d.lemData.hidden = true;
+    d.linkInput.value = "";
+    d.linkForm.hidden = true;
+    d.comArquivo.value = "";
+    d.comArquivoNome.textContent = "";
     renderPartes(t);
     listaView.hidden = true;
     detalheView.hidden = false;
@@ -362,12 +391,171 @@
       `Criada ${formatarMomento(t.criado_em)}` + (t.concluida_em ? ` · Concluída ${formatarMomento(t.concluida_em)}` : "");
     d.prazoData.classList.toggle("tf-atrasada-campo", !!t.atrasada);
 
-    d.lembretesSecao.hidden = !t.lembretes.length;
-    d.lembretes.innerHTML = "";
-    for (const l of t.lembretes) d.lembretes.appendChild(el("li", null, `⏰ ${formatarQuandoTarefa(l)}`));
-
+    renderLembretes(t.lembretes, t.status === "concluida");
+    renderDependencias(t);
+    d.anexos.innerHTML = "";
+    for (const a of t.anexos) d.anexos.appendChild(itemAnexo(a, true));
     renderSubtarefas(t.subtarefas);
     renderTimeline(t.timeline);
+  }
+
+  // ── Lembretes (linhas de `tasks` ligadas à tarefa) ────────────────────
+  function renderLembretes(lembretes, concluida) {
+    d.lembretes.innerHTML = "";
+    if (!lembretes.length) d.lembretes.appendChild(el("li", "hint", concluida ? "Tarefa concluída." : "Nenhum lembrete."));
+    for (const l of lembretes) {
+      const linha = el("li", "tf-lembrete");
+      const texto = el("span", "tf-lembrete-texto", `⏰ ${formatarQuandoTarefa(l)}`);
+      const reagendar = el("button", "tf-link", "reagendar");
+      reagendar.type = "button";
+      const cancelar = el("button", "tf-mini", "×");
+      cancelar.type = "button";
+      cancelar.setAttribute("aria-label", "Cancelar lembrete");
+      linha.append(texto, reagendar, cancelar);
+
+      cancelar.addEventListener("click", async () => {
+        try {
+          renderPartes(await api("DELETE", `/api/tarefa-lembretes/${l.id}`));
+        } catch (e) {
+          mostrarErro(e);
+        }
+      });
+      reagendar.addEventListener("click", () => {
+        const form = el("form", "tf-linha tf-lembrete-edicao");
+        const campo = el("input", "tf-campo");
+        campo.placeholder = "Novo horário: sexta 10h, 20/10 9h...";
+        campo.autocomplete = "off";
+        const ok = el("button", "tf-botao-p", "OK");
+        ok.type = "submit";
+        const voltar = el("button", "tf-mini", "×");
+        voltar.type = "button";
+        voltar.setAttribute("aria-label", "Cancelar");
+        form.append(campo, ok, voltar);
+        linha.replaceWith(form);
+        campo.focus();
+        voltar.addEventListener("click", () => form.replaceWith(linha));
+        form.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          if (!campo.value.trim()) return;
+          try {
+            renderPartes(await api("PATCH", `/api/tarefa-lembretes/${l.id}`, { quando: campo.value }));
+            d.erro.hidden = true;
+          } catch (e) {
+            mostrarErro(e);
+          }
+        });
+      });
+      d.lembretes.appendChild(linha);
+    }
+  }
+
+  // ── Dependências ──────────────────────────────────────────────────────
+  function renderDependencias(t) {
+    d.deps.innerHTML = "";
+    for (const dep of t.dependencias) {
+      const linha = el("li", dep.status === "concluida" ? "tf-dep tf-dep-feita" : "tf-dep");
+      const nome = el("button", "tf-dep-nome", `#${dep.id} ${dep.titulo}`);
+      nome.type = "button";
+      nome.addEventListener("click", () => abrirDetalhe(dep.id));
+      const situacao = el("span", "tf-dep-status", dep.status === "concluida" ? "✓" : STATUS[dep.status]);
+      const remover = el("button", "tf-mini", "×");
+      remover.type = "button";
+      remover.setAttribute("aria-label", "Remover dependência");
+      remover.addEventListener("click", async () => {
+        try {
+          renderPartes(await api("DELETE", `/api/tarefas/${detalheAberto}/dependencias/${dep.id}`));
+        } catch (e) {
+          mostrarErro(e);
+        }
+      });
+      linha.append(nome, situacao, remover);
+      d.deps.appendChild(linha);
+    }
+    // Opções: as pendentes já carregadas na lista, menos ela mesma e as
+    // que já são dependência.
+    const usadas = new Set([t.id, ...t.dependencias.map((x) => x.id)]);
+    d.depAdd.innerHTML = '<option value="">+ Esta tarefa depende de...</option>';
+    for (const outra of tarefas) {
+      if (!usadas.has(outra.id)) d.depAdd.appendChild(new Option(`#${outra.id} ${outra.titulo}`, outra.id));
+    }
+    d.depAdd.hidden = d.depAdd.options.length <= 1;
+    d.bloqueia.hidden = !t.bloqueia.length;
+    d.bloqueia.textContent = t.bloqueia.length
+      ? `Esperando por esta: ${t.bloqueia.map((x) => `#${x.id} ${x.titulo}`).join(", ")}`
+      : "";
+  }
+
+  // ── Anexos ────────────────────────────────────────────────────────────
+  function formatarTamanho(bytes) {
+    if (!bytes) return "";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  // Arquivo baixado com fetch (o token vai no header — um link direto no
+  // app instalado do iPhone nem sempre leva o cookie). Imagem abre aqui
+  // mesmo; o resto vai pro visualizador do celular.
+  async function abrirAnexo(a) {
+    try {
+      const resposta = await fetch(`/api/anexos/${a.id}/arquivo`, { headers: authHeaders() });
+      if (!resposta.ok) throw new Error(`erro ${resposta.status}`);
+      const url = URL.createObjectURL(await resposta.blob());
+      if ((a.mime || "").startsWith("image/")) {
+        d.previewImg.src = url;
+        d.preview.hidden = false;
+        return;
+      }
+      const link = el("a");
+      link.href = url;
+      link.download = a.nome;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) {
+      mostrarErro(new Error(`não consegui abrir o anexo (${e.message})`));
+    }
+  }
+
+  function itemAnexo(a, removivel) {
+    const linha = el("li", "tf-anexo");
+    let nome;
+    if (a.tipo === "link") {
+      nome = el("a", "tf-anexo-nome", `🔗 ${a.nome}`);
+      nome.href = a.url;
+      nome.target = "_blank";
+      nome.rel = "noopener noreferrer";
+    } else {
+      const icone = (a.mime || "").startsWith("image/") ? "🖼" : "📄";
+      nome = el("button", "tf-anexo-nome", `${icone} ${a.nome}`);
+      nome.type = "button";
+      nome.addEventListener("click", () => abrirAnexo(a));
+    }
+    linha.appendChild(nome);
+    if (a.tamanho) linha.appendChild(el("span", "tf-anexo-tamanho", formatarTamanho(a.tamanho)));
+    if (removivel) {
+      const remover = el("button", "tf-mini", "×");
+      remover.type = "button";
+      remover.setAttribute("aria-label", "Remover anexo");
+      remover.addEventListener("click", async () => {
+        if (!confirm(`Remover "${a.nome}" da tarefa?`)) return;
+        try {
+          renderPartes(await api("DELETE", `/api/anexos/${a.id}`));
+        } catch (e) {
+          mostrarErro(e);
+        }
+      });
+      linha.appendChild(remover);
+    }
+    return linha;
+  }
+
+  async function enviarArquivo(arquivo, comentarioId) {
+    const form = new FormData();
+    form.append("arquivo", arquivo, arquivo.name);
+    if (comentarioId) form.append("comentario_id", comentarioId);
+    return api("POST", `/api/tarefas/${detalheAberto}/anexos`, form);
   }
 
   function renderSubtarefas(subs) {
@@ -432,6 +620,11 @@
       topo.append(editar, apagar);
       const texto = el("p", "tf-com-texto", i.texto);
       com.append(topo, texto);
+      if (i.anexos && i.anexos.length) {
+        const lista = el("ul", "tf-anexos tf-com-anexos");
+        for (const a of i.anexos) lista.appendChild(itemAnexo(a, false));
+        com.appendChild(lista);
+      }
 
       editar.addEventListener("click", () => {
         const area = el("textarea", "tf-campo");
@@ -502,16 +695,93 @@
     }
   });
 
+  d.comArquivo.addEventListener("change", () => {
+    const arquivo = d.comArquivo.files[0];
+    d.comArquivoNome.textContent = arquivo ? arquivo.name : "";
+  });
+
   d.comForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const texto = d.comInput.value.trim();
+    const arquivo = d.comArquivo.files[0];
+    // Só arquivo, sem texto: o comentário leva o nome dele.
+    const texto = d.comInput.value.trim() || (arquivo ? `📎 ${arquivo.name}` : "");
     if (!texto) return;
     try {
-      renderPartes(await api("POST", `/api/tarefas/${detalheAberto}/comentarios`, { texto }));
+      let t = await api("POST", `/api/tarefas/${detalheAberto}/comentarios`, { texto });
       d.comInput.value = "";
+      if (arquivo) t = await enviarArquivo(arquivo, t.comentario_id);
+      d.comArquivo.value = "";
+      d.comArquivoNome.textContent = "";
+      renderPartes(t);
     } catch (e) {
       mostrarErro(e);
     }
+  });
+
+  // Lembrete: texto livre ("amanhã 14h") ou o seletor de data/hora 📅.
+  d.lemCalendario.addEventListener("click", () => {
+    d.lemData.hidden = !d.lemData.hidden;
+    if (!d.lemData.hidden) d.lemData.focus();
+  });
+  d.lemForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const quando = !d.lemData.hidden && d.lemData.value ? d.lemData.value : d.lemInput.value.trim();
+    if (!quando) return;
+    try {
+      renderPartes(await api("POST", `/api/tarefas/${detalheAberto}/lembretes`, { quando }));
+      d.lemInput.value = "";
+      d.lemData.value = "";
+      d.lemData.hidden = true;
+      d.erro.hidden = true;
+    } catch (e) {
+      mostrarErro(e);
+    }
+  });
+
+  d.depAdd.addEventListener("change", async () => {
+    const id = Number(d.depAdd.value);
+    if (!id) return;
+    try {
+      renderPartes(await api("POST", `/api/tarefas/${detalheAberto}/dependencias`, { depende_de: id }));
+    } catch (e) {
+      mostrarErro(e);
+      d.depAdd.value = "";
+    }
+  });
+
+  d.anexoInput.addEventListener("change", async () => {
+    const arquivo = d.anexoInput.files[0];
+    if (!arquivo) return;
+    try {
+      renderPartes(await enviarArquivo(arquivo));
+    } catch (e) {
+      mostrarErro(e);
+    } finally {
+      d.anexoInput.value = "";
+    }
+  });
+  d.linkBotao.addEventListener("click", () => {
+    d.linkForm.hidden = !d.linkForm.hidden;
+    if (!d.linkForm.hidden) d.linkInput.focus();
+  });
+  d.linkForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    let url = d.linkInput.value.trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    try {
+      renderPartes(await api("POST", `/api/tarefas/${detalheAberto}/links`, { url }));
+      d.linkInput.value = "";
+      d.linkForm.hidden = true;
+    } catch (e) {
+      mostrarErro(e);
+    }
+  });
+
+  d.previewFechar.addEventListener("click", () => {
+    d.preview.hidden = true;
+    URL.revokeObjectURL(d.previewImg.src);
+    d.previewImg.removeAttribute("src");
   });
 
   d.voltar.addEventListener("click", fecharDetalhe);

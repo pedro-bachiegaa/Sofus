@@ -11,7 +11,7 @@
     href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/mobile/style.css?v=13" />
+  <link rel="stylesheet" href="/static/mobile/style.css?v=14" />
   <link rel="manifest" href="/static/mobile/manifest.json" />
   <link rel="apple-touch-icon" href="/static/mobile/icons/sofos-sphere-180.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -207,9 +207,24 @@
 
           <textarea id="tf-d-descricao" class="tf-campo tf-d-descricao" rows="3" placeholder="Descrição: objetivo, detalhes..."></textarea>
 
-          <section id="tf-d-lembretes-secao" class="tf-secao" hidden>
+          <section class="tf-secao">
             <h3 class="tarefas-secao">Lembretes</h3>
             <ul id="tf-d-lembretes" class="tf-d-lembretes"></ul>
+            <form id="tf-d-lem-form" class="tf-linha">
+              <input id="tf-d-lem-input" class="tf-campo" type="text" placeholder="Avisar: amanhã 14h, toda segunda 8h..." autocomplete="off" />
+              <button type="button" id="tf-d-lem-calendario" class="tf-mini" aria-label="Escolher data e hora">📅</button>
+              <button type="submit" class="tf-botao-p" aria-label="Criar lembrete">+</button>
+            </form>
+            <input id="tf-d-lem-data" class="tf-campo tf-d-lem-data" type="datetime-local" aria-label="Data e hora do lembrete" hidden />
+          </section>
+
+          <section class="tf-secao">
+            <h3 class="tarefas-secao">Depende de</h3>
+            <ul id="tf-d-deps" class="tf-deps"></ul>
+            <select id="tf-d-dep-add" class="tf-campo">
+              <option value="">+ Esta tarefa depende de...</option>
+            </select>
+            <p id="tf-d-bloqueia" class="tf-d-bloqueia" hidden></p>
           </section>
 
           <section class="tf-secao">
@@ -222,13 +237,35 @@
           </section>
 
           <section class="tf-secao">
+            <h3 class="tarefas-secao">Anexos</h3>
+            <ul id="tf-d-anexos" class="tf-anexos"></ul>
+            <div class="tf-linha">
+              <label class="tf-botao-s tf-arquivo">📎 Arquivo<input id="tf-d-anexo-input" type="file" /></label>
+              <button type="button" id="tf-d-link-botao" class="tf-botao-s">🔗 Link</button>
+            </div>
+            <form id="tf-d-link-form" class="tf-linha" hidden>
+              <input id="tf-d-link-input" class="tf-campo" type="text" inputmode="url" autocapitalize="off" placeholder="https://..." autocomplete="off" />
+              <button type="submit" class="tf-botao-p" aria-label="Adicionar link">+</button>
+            </form>
+          </section>
+
+          <section class="tf-secao">
             <h3 class="tarefas-secao">Atualizações</h3>
             <ul id="tf-d-timeline" class="tf-timeline"></ul>
             <form id="tf-d-com-form" class="tf-com-form">
               <textarea id="tf-d-com-input" class="tf-campo" rows="2" placeholder="Escreva uma atualização..."></textarea>
-              <button type="submit" class="tf-botao-p">Publicar</button>
+              <div class="tf-com-rodape">
+                <label class="tf-link tf-arquivo">📎 anexar<input id="tf-d-com-arquivo" type="file" /></label>
+                <span id="tf-d-com-arquivo-nome" class="tf-com-arquivo-nome"></span>
+                <button type="submit" class="tf-botao-p">Publicar</button>
+              </div>
             </form>
           </section>
+
+          <div id="tf-preview" class="tf-preview" hidden>
+            <button type="button" id="tf-preview-fechar" class="tf-mini" aria-label="Fechar">×</button>
+            <img id="tf-preview-img" alt="" />
+          </div>
         </div>
       </div>
 
@@ -237,7 +274,7 @@
   </main>
 
   <script src="/static/shared/holo-core.js"></script>
-  <script src="/static/mobile/tarefas.js?v=1"></script>
-  <script src="/static/mobile/main.js?v=15"></script>
+  <script src="/static/mobile/tarefas.js?v=2"></script>
+  <script src="/static/mobile/main.js?v=16"></script>
 </body>
 </html>

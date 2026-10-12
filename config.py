@@ -114,6 +114,10 @@ LEMBRETE_ANTECEDENCIA_PUSH_MINUTOS = int(os.getenv("SOFOS_LEMBRETE_ANTECEDENCIA_
 # entre as máquinas e faria as duas rodarem tudo em dobro.
 SERVIDOR_PRINCIPAL = os.getenv("SOFOS_SERVIDOR_PRINCIPAL", "false").lower() == "true"
 
+# Quantas vezes por dia o Sofos manda no chat + push o resumo das tarefas
+# mais urgentes, em horários sorteados (tarefas_avisos.py). 0 = desliga.
+TAREFAS_AVISOS_POR_DIA = int(os.getenv("SOFOS_TAREFAS_AVISOS_POR_DIA", "3"))
+
 # Integração com o Nexo (app de finanças pessoais, financas.py) — conta
 # Google usada pra logar lá, usada só pra achar o UID no Firestore via
 # Firebase Admin (a chave de serviço em si fica em secrets/, fora do git).

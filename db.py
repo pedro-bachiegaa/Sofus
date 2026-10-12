@@ -1006,7 +1006,7 @@ def atualizar_task(task_id: int, **campos) -> None:
     descrição de uma tarefa que ainda não rodou (ver tasks.editar_task).
     Campos desconhecidos são ignorados (proteção simples contra passar uma
     coluna que não existe por engano)."""
-    colunas_validas = {"title", "description", "due_at", "priority"}
+    colunas_validas = {"title", "description", "due_at", "priority", "recurrence", "trigger_type", "trigger_data"}
     campos = {k: v for k, v in campos.items() if k in colunas_validas}
     if not campos:
         return

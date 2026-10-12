@@ -222,8 +222,134 @@ def _criar_tarefa_com_lembrete(titulo: str, prioridade: str, prazo: datetime | N
         prioridade=tarefas_store.PRIORIDADE_DE_TASK.get(prioridade, "media"),
         prazo=prazo.isoformat(timespec="minutes") if prazo else None,
     )
-    _criar_task_db(title=titulo, priority=prioridade, tarefa_id=tarefa_id, **task)
+    task_id = _criar_task_db(title=titulo, priority=prioridade, tarefa_id=tarefa_id, **task)
+    tarefas_store.registrar_evento(
+        tarefa_id, f"Lembrete criado: {descrever_lembrete(obter_task(task_id))}", {"tipo": "lembrete_criado"}
+    )
     return tarefa_id
+
+
+# ── Lembretes pela tela da tarefa (/mobile) ─────────────────────────────
+# Mesmo parser do chat — "amanhã 14h", "toda segunda 8h", "quando eu
+# chegar em casa" — mais data explícita ("20/10 14h") e o valor do campo
+# de data/hora do celular ("2026-10-20T14:00").
+_DATA_EXPLICITA = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
+_DATA_ISO = re.compile(r"^\s*(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})")
+
+
+def _hora_do_texto(texto: str, agora: datetime) -> tuple[int, int] | None:
+    # "aviso": interpretar_pedido exige sobrar um conteúdo depois de tirar
+    # a data (mesmo truque de lembretes._novo_horario).
+    lido = interpretar_pedido(f"{texto} aviso", agora)
+    return (lido[0].hour, lido[0].minute) if lido else None
+
+
+def interpretar_quando(texto: str, agora: datetime | None = None) -> dict:
+    """Texto curto de "quando avisar" → campos de uma linha de `tasks`.
+    ValueError com uma frase pro Pedro se não entender ou já tiver passado."""
+    agora = agora or datetime.now()
+    texto = (texto or "").strip()
+    if not texto:
+        raise ValueError("Diz quando avisar — ex: amanhã 14h, toda segunda 8h, quando eu chegar em casa.")
+
+    if _GATILHO_EVENTO_CRIAR.search(texto):
+        lido = interpretar_pedido_de_task_evento(f"{texto} aviso", agora)
+        if lido:
+            _, evento, local, nao_antes, _, recorrente = lido
+            return {
+                "due_at": nao_antes.isoformat(),
+                "recurrence": None,
+                "trigger_type": "event",
+                "trigger_data": json.dumps({"evento": evento, "local": local, "recorrente": recorrente}),
+            }
+
+    m = _DATA_ISO.match(texto)
+    if m:
+        quando = datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}")
+        if quando <= agora:
+            raise ValueError("Esse horário já passou.")
+        return {"due_at": quando.isoformat(), "recurrence": None, "trigger_type": "time", "trigger_data": None}
+
+    recorrencia, restante = _extrair_recorrencia(texto)
+    if recorrencia is not None:
+        hora, minuto = _hora_do_texto(restante, agora) or (9, 0)
+        quando = _primeira_execucao(recorrencia, hora, minuto, agora)
+        return {"due_at": quando.isoformat(), "recurrence": json.dumps(recorrencia), "trigger_type": "time", "trigger_data": None}
+
+    m = _DATA_EXPLICITA.search(texto)
+    if m:
+        dia, mes = int(m.group(1)), int(m.group(2))
+        ano = int(m.group(3)) if m.group(3) else agora.year
+        if ano < 100:
+            ano += 2000
+        hora, minuto = _hora_do_texto(_remover_trecho(texto, m), agora) or (9, 0)
+        try:
+            quando = datetime(ano, mes, dia, hora, minuto)
+        except ValueError as e:
+            raise ValueError("Essa data não existe.") from e
+        if quando <= agora and not m.group(3):
+            quando = quando.replace(year=ano + 1)  # "05/01" dito em outubro = ano que vem
+        if quando <= agora:
+            raise ValueError("Esse horário já passou.")
+        return {"due_at": quando.isoformat(), "recurrence": None, "trigger_type": "time", "trigger_data": None}
+
+    lido = interpretar_pedido(f"{texto} aviso", agora)
+    if lido is None:
+        raise ValueError("Não entendi quando — tenta tipo 'amanhã 14h', '20/10 9h' ou 'toda segunda 8h'.")
+    return {"due_at": lido[0].isoformat(), "recurrence": None, "trigger_type": "time", "trigger_data": None}
+
+
+def descrever_lembrete(task: dict) -> str:
+    """Data absoluta (não "amanhã"): o texto fica guardado na timeline."""
+    if task["trigger_type"] == "event":
+        dados = json.loads(task["trigger_data"] or "{}")
+        texto = _formatar_gatilho_evento(dados.get("evento"), dados.get("local", "casa"))
+        return texto + (" (sempre)" if dados.get("recorrente") else "")
+    recorrencia = json.loads(task["recurrence"]) if task["recurrence"] else None
+    return datetime.fromisoformat(task["due_at"]).strftime("%d/%m %H:%M") + _formatar_recorrencia(recorrencia)
+
+
+def _lembrete_ativo_da_tarefa(task_id: int) -> dict:
+    task = obter_task(task_id)
+    if task is None or not task.get("tarefa_id") or task["status"] not in ("pending", "scheduled"):
+        raise LookupError(f"Lembrete #{task_id} não existe ou já foi encerrado.")
+    return task
+
+
+def criar_lembrete_da_tarefa(tarefa_id: int, quando: str) -> int:
+    tarefa = tarefas_store.obter_tarefa(tarefa_id)
+    if tarefa is None:
+        raise LookupError(f"Tarefa #{tarefa_id} não existe.")
+    if tarefa["status"] == "concluida":
+        raise ValueError("A tarefa já está concluída — reabra antes de criar lembrete.")
+    campos = interpretar_quando(quando)
+    prioridade = {v: k for k, v in tarefas_store.PRIORIDADE_DE_TASK.items()}.get(tarefa["prioridade"], "normal")
+    task_id = _criar_task_db(title=tarefa["titulo"], priority=prioridade, source="mobile", tarefa_id=tarefa_id, **campos)
+    tarefas_store.registrar_evento(
+        tarefa_id, f"Lembrete criado: {descrever_lembrete(obter_task(task_id))}", {"tipo": "lembrete_criado"}
+    )
+    return task_id
+
+
+def reagendar_lembrete(task_id: int, quando: str) -> int:
+    """Devolve o id da tarefa dona do lembrete."""
+    task = _lembrete_ativo_da_tarefa(task_id)
+    antes = descrever_lembrete(task)
+    atualizar_task(task_id, **interpretar_quando(quando))
+    depois = descrever_lembrete(obter_task(task_id))
+    tarefas_store.registrar_evento(
+        task["tarefa_id"], f"Lembrete reagendado: {antes} → {depois}", {"tipo": "lembrete_reagendado"}
+    )
+    return task["tarefa_id"]
+
+
+def cancelar_lembrete_da_tarefa(task_id: int) -> int:
+    task = _lembrete_ativo_da_tarefa(task_id)
+    _cancelar_task_db(task_id)
+    tarefas_store.registrar_evento(
+        task["tarefa_id"], f"Lembrete cancelado: {descrever_lembrete(task)}", {"tipo": "lembrete_cancelado"}
+    )
+    return task["tarefa_id"]
 
 
 _GATILHO_CRIAR_TASK = re.compile(

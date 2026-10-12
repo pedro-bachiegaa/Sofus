@@ -159,6 +159,7 @@ async function checkSession() {
   await verificarEstadoNotificacoes();
   const alarmeId = alarmeDaUrl(location.href);
   if (alarmeId !== null) abrirAlarme(alarmeId);
+  else if (abaDaUrl(location.href) === "tarefas") showTab("tarefas");
 }
 
 // --- Notificações push (Web Push de verdade) -----------------------------
@@ -942,11 +943,17 @@ function alarmeDaUrl(url) {
   return id && /^\d+$/.test(id) ? Number(id) : null;
 }
 
+// Push do resumo de tarefas (tarefas_avisos.py) leva /mobile?aba=tarefas.
+function abaDaUrl(url) {
+  return new URL(url, location.href).searchParams.get("aba");
+}
+
 // App já aberto quando tocou no push: o sw.js manda a URL por mensagem.
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", (event) => {
     const id = event.data?.tipo === "abrir" ? alarmeDaUrl(event.data.url) : null;
     if (id !== null && !dashboard.hidden) abrirAlarme(id);
+    else if (event.data?.tipo === "abrir" && abaDaUrl(event.data.url) === "tarefas" && !dashboard.hidden) showTab("tarefas");
   });
 }
 
