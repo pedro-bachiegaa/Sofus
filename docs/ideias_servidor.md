@@ -65,7 +65,30 @@ O que fazer com o resultado:
 Esse é um uso não oficial do app. Para uso pessoal e com poucas consultas é
 aceitável, mas pode parar de funcionar se o Cittamobi mudar algo.
 
-### Etapa 2: o módulo `onibus.py`
+**Resultado (13/10):**
+- **Cittamobi:** a conexão passou pelo proxy, mas o conteúdo vai cifrado de
+  novo dentro do HTTPS, com uma chave nova a cada pedido. Não dá para usar
+  sem abrir o app.
+- **Moovit:** funciona. O formato é Thrift binário, sem cifra extra. A
+  autenticação são duas chaves fixas da instalação do Pedro, guardadas em
+  `secrets/moovit.json`. Repetir o pedido direto do PC funcionou.
+- **Pegadinha:** o iPhone usa o DNS do AdGuard. Pelo proxy, esse DNS falha e
+  o app fica sem internet. Foi preciso deixar o AdGuard passar direto, sem
+  interceptar.
+
+Os detalhes de cada pedido estão no topo do `onibus.py`. As respostas reais
+estão em `tests/fixtures/moovit/`.
+
+### Etapa 2: o módulo `onibus.py` (feita em 13/10, pelo Moovit)
+- Raio de busca: 800 m. A caminhada é a distância em linha reta × 1,3,
+  a 75 m por minuto.
+- Quando o ônibus está com GPS, usa a previsão. Quando não está, avisa
+  que é o horário da tabela.
+- A primeira consulta numa região leva uns 5 s, porque baixa os pontos e as
+  linhas. Esses dados ficam em `data/moovit/`, guardados por revisão do
+  Moovit. As consultas seguintes levam menos de 1 s.
+
+Plano original:
 - Com a localização em mãos:
   1. Busca os pontos próximos.
   2. Fica só com os pontos onde passa a linha pedida.

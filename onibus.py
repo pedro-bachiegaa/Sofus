@@ -1,0 +1,471 @@
+"""Ônibus em tempo real — "quanto falta pro Circular 4?" — pelo Moovit.
+
+Funciona pra QUALQUER linha e em qualquer lugar: quem chama passa a
+localização do Pedro (lat/lon), o módulo acha os pontos perto, fica só com
+os que atendem a linha pedida e escolhe o melhor considerando a caminhada
+até o ponto e quando o ônibus passa. Ver docs/ideias_servidor.md.
+
+De onde vêm os dados: a API interna do app do Moovit (descoberta com
+mitmproxy em 13/10/2026 — o Cittamobi cifra o conteúdo, o Moovit não). Não
+é oficial: pode quebrar se o Moovit mudar o app. Fala Thrift binário, sem
+schema público, por isso os campos aqui são números (ex: campo 3 = horário).
+As chaves (api_key/user_key da instalação do Pedro) ficam em
+secrets/moovit.json, fora do git. Exemplos reais de cada resposta em
+tests/fixtures/moovit/; scripts/thrift_dump.py mostra qualquer resposta
+nova de forma legível.
+
+Pedidos usados (metroAreaId 242 = Grande São Paulo):
+- V4/MetroInfo/MetroRevisionNumber → revisão dos dados (vai nas URLs abaixo)
+- V4/StopMapItems?x=&y= → ids dos pontos num quadrado de 0,01° do mapa
+- V5/Entities/EntitiesPage tipo 3 → pontos (nome, lat/lon, linhas), de 100
+  em 100 ids; tipo 4 → linhas (C4) com os sentidos (1517581 = → Largo do
+  Taboão, 1517582 = → Jd. Saint Moritz)
+- V4/StopsArrivals → próximas passagens de cada linha num ponto
+
+Como sempre no Sofos: distância, caminhada e minutos são calculados aqui
+em código, nunca pela IA.
+"""
+
+import json
+import math
+import re
+import shutil
+import struct
+import threading
+import time
+import unicodedata
+from pathlib import Path
+
+import requests
+
+from config import BASE_DIR
+
+METRO_AREA = 242  # Grande São Paulo no Moovit
+_SEGREDO = BASE_DIR / "secrets" / "moovit.json"
+_CACHE_DIR = BASE_DIR / "data" / "moovit"
+_URL_APP = "https://app5.moovitapp.com/services-app/services/"
+_URL_CDN = "https://app4cdn.moovitapp.com/services-app/services/"
+
+RAIO_METROS = 800
+_VELOCIDADE_A_PE = 75  # metros por minuto (~4,5 km/h)
+_FATOR_RUAS = 1.3  # linha reta → caminho real pelas ruas
+_VALIDADE_CHEGADAS = 20  # segundos — o próprio app consulta de 20 em 20
+_VALIDADE_REVISAO = 6 * 3600
+
+
+# ---------------------------------------------------------------------------
+# Thrift binário (só o necessário)
+# ---------------------------------------------------------------------------
+
+_BOOL, _BYTE, _DOUBLE, _I16, _I32, _I64, _STRING, _STRUCT, _MAP, _SET, _LIST = (
+    2, 3, 4, 6, 8, 10, 11, 12, 13, 14, 15,
+)
+
+
+def decodificar(dados: bytes) -> dict:
+    """Thrift binário → dict {número do campo: valor}, sem schema."""
+    valor, _ = _ler_struct(dados, 0)
+    return valor
+
+
+def _ler_struct(b: bytes, i: int) -> tuple[dict, int]:
+    campos = {}
+    while True:
+        tipo = b[i]
+        i += 1
+        if tipo == 0:
+            return campos, i
+        fid = struct.unpack_from(">h", b, i)[0]
+        campos[fid], i = _ler(b, i + 2, tipo)
+
+
+def _ler(b: bytes, i: int, tipo: int):
+    if tipo in (_BOOL, _BYTE):
+        v = b[i] if tipo == _BYTE else b[i] != 0
+        return v, i + 1
+    if tipo == _DOUBLE:
+        return struct.unpack_from(">d", b, i)[0], i + 8
+    if tipo == _I16:
+        return struct.unpack_from(">h", b, i)[0], i + 2
+    if tipo == _I32:
+        return struct.unpack_from(">i", b, i)[0], i + 4
+    if tipo == _I64:
+        return struct.unpack_from(">q", b, i)[0], i + 8
+    if tipo == _STRING:
+        n = struct.unpack_from(">i", b, i)[0]
+        return b[i + 4 : i + 4 + n].decode("utf-8", "replace"), i + 4 + n
+    if tipo == _STRUCT:
+        return _ler_struct(b, i)
+    if tipo in (_LIST, _SET):
+        tipo_item, n = b[i], struct.unpack_from(">i", b, i + 1)[0]
+        i += 5
+        itens = []
+        for _ in range(n):
+            v, i = _ler(b, i, tipo_item)
+            itens.append(v)
+        return itens, i
+    if tipo == _MAP:
+        tk, tv, n = b[i], b[i + 1], struct.unpack_from(">i", b, i + 2)[0]
+        i += 6
+        mapa = {}
+        for _ in range(n):
+            k, i = _ler(b, i, tk)
+            mapa[k], i = _ler(b, i, tv)
+        return mapa, i
+    raise ValueError(f"tipo Thrift desconhecido {tipo} na posição {i}")
+
+
+def codificar(campos: list[tuple]) -> bytes:
+    """[(campo, tipo, valor), ...] → Thrift binário. Struct = outra lista de
+    campos; lista = (tipo dos itens, [itens])."""
+    saida = bytearray()
+    for fid, tipo, valor in campos:
+        saida += struct.pack(">bh", tipo, fid)
+        saida += _escrever(tipo, valor)
+    return bytes(saida + b"\x00")
+
+
+def _escrever(tipo: int, valor) -> bytes:
+    if tipo == _BOOL:
+        return b"\x01" if valor else b"\x00"
+    if tipo == _I32:
+        return struct.pack(">i", valor)
+    if tipo == _I64:
+        return struct.pack(">q", valor)
+    if tipo == _STRING:
+        b = valor.encode("utf-8")
+        return struct.pack(">i", len(b)) + b
+    if tipo == _STRUCT:
+        return codificar(valor)
+    if tipo == _LIST:
+        tipo_item, itens = valor
+        return struct.pack(">bi", tipo_item, len(itens)) + b"".join(
+            _escrever(tipo_item, v) for v in itens
+        )
+    raise ValueError(f"tipo Thrift não suportado na escrita: {tipo}")
+
+
+def pedido_chegadas_pontos(ids_pontos: list[int]) -> bytes:
+    """Corpo do V4/StopsArrivals, igual ao que o app manda."""
+    return codificar([
+        (1, _LIST, (_I32, list(ids_pontos))),
+        (2, _STRUCT, [(2, _BOOL, True), (4, _BOOL, True), (6, _BOOL, False)]),
+    ])
+
+
+# ---------------------------------------------------------------------------
+# Leitura das respostas
+# ---------------------------------------------------------------------------
+
+def ler_chegadas(resposta: dict) -> dict[int, list[dict]]:
+    """Resposta do StopsArrivals (um ponto) → {id da linha: [chegadas]}.
+    Cada chegada: {"quando": epoch em segundos, "tempo_real": bool}.
+
+    Campo 3 é o horário da TABELA naquele ponto. Quando o ônibus está com
+    GPS ligado vêm também o campo 4 (previsão de verdade — pode estar bem
+    longe da tabela, ex: tabela 10:17, previsão 10:42) e o 11 (posição do
+    ônibus e id do veículo)."""
+    linhas = {}
+    for linha in resposta.get(3, []):
+        chegadas = []
+        for c in linha.get(2, []):
+            quando = c.get(4) or c.get(3)
+            if not quando:
+                continue
+            chegadas.append({"quando": quando / 1000, "tempo_real": 4 in c})
+        linhas[linha[1]] = sorted(chegadas, key=lambda c: c["quando"])
+    return linhas
+
+
+def ler_ids_pontos_do_quadrado(resposta: dict) -> list[int]:
+    """Resposta do V4/StopMapItems → ids dos pontos daquele quadrado."""
+    return [p[1] for grupo in resposta.get(1, []) for p in grupo.get(2, [])]
+
+
+def ler_pontos(resposta: dict) -> dict[int, dict]:
+    """Página de EntitiesPage tipo 3 → {id: {nome, lat, lon, linhas}}."""
+    pontos = {}
+    for item in resposta.get(1, []):
+        p = item.get(1, {}).get(5)
+        if not p:
+            continue
+        pontos[p[1]] = {
+            "nome": p.get(2, ""),
+            "lat": p[3][1] / 1e6,
+            "lon": p[3][2] / 1e6,
+            "linhas": [lid for bloco in p.get(6, []) for lid in bloco.get(2, [])],
+        }
+    return pontos
+
+
+def ler_linhas(resposta: dict) -> dict[int, dict]:
+    """Página de EntitiesPage tipo 4 → {id do sentido: {nome, descricao,
+    sentido}}. Ex: 1517581 → C4 "Jardim Saint Moritz - Largo do Taboão",
+    sentido "Largo do Taboão (via BR-116)"."""
+    linhas = {}
+    for item in resposta.get(1, []):
+        g = item.get(1, {}).get(8)
+        if not g:
+            continue
+        for sentido in g.get(6, []):
+            linhas[sentido[1]] = {
+                "nome": g.get(2, ""),
+                "descricao": g.get(8, ""),
+                "sentido": sentido.get(3, ""),
+            }
+    return linhas
+
+
+# ---------------------------------------------------------------------------
+# Rede (com cache)
+# ---------------------------------------------------------------------------
+
+_trava = threading.Lock()
+_revisao = {"valor": None, "em": 0.0}
+_chegadas_cache: dict[int, tuple[float, dict]] = {}
+
+
+class MoovitIndisponivel(Exception):
+    pass
+
+
+def _cabecalhos() -> dict:
+    try:
+        h = dict(json.loads(_SEGREDO.read_text(encoding="utf-8"))["headers"])
+    except (OSError, KeyError, ValueError) as e:
+        raise MoovitIndisponivel(f"sem secrets/moovit.json válido ({e})") from e
+    h.update({"content-type": "application/octet", "accept": "application/octet"})
+    return h
+
+
+def _pedir(metodo: str, url: str, **kw) -> requests.Response:
+    try:
+        r = requests.request(metodo, url, headers=_cabecalhos(), timeout=10, **kw)
+    except requests.RequestException as e:
+        raise MoovitIndisponivel(str(e)) from e
+    if r.status_code != 200:
+        raise MoovitIndisponivel(f"{url.split('services/')[-1]} → HTTP {r.status_code}")
+    rev = r.headers.get("metro-revision-number")
+    if rev:
+        _revisao.update(valor=int(rev), em=time.time())
+    return r
+
+
+def _revisao_atual() -> int:
+    if _revisao["valor"] and time.time() - _revisao["em"] < _VALIDADE_REVISAO:
+        return _revisao["valor"]
+    r = _pedir("GET", _URL_CDN + "V4/MetroInfo/MetroRevisionNumber",
+               params={"protocolVersionId": 1, "metroId": METRO_AREA})
+    rev = decodificar(r.content).get(1)
+    if not rev:
+        raise MoovitIndisponivel("Moovit não informou a revisão dos dados")
+    _revisao.update(valor=rev, em=time.time())
+    return rev
+
+
+def _cache_disco(nome: str, buscar) -> dict:
+    """Pontos/linhas/quadrados mudam só quando muda a revisão do Moovit —
+    guarda em data/moovit/<revisão>/ pra não baixar de novo."""
+    caminho = _CACHE_DIR / str(_revisao_atual()) / f"{nome}.json"
+    try:
+        return {int(k): v for k, v in json.loads(caminho.read_text(encoding="utf-8")).items()}
+    except (OSError, ValueError):
+        pass
+    dados = buscar()
+    if not caminho.parent.exists() and _CACHE_DIR.exists():
+        for velha in _CACHE_DIR.iterdir():  # revisão nova: o resto não serve mais
+            shutil.rmtree(velha, ignore_errors=True)
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_text(json.dumps(dados, ensure_ascii=False), encoding="utf-8")
+    return dados
+
+
+def _pagina_entidades(tipo: int, inicio: int) -> dict:
+    r = _pedir("GET", _URL_CDN + "V5/Entities/EntitiesPage", params={
+        "entities_count": 100, "entity_type": tipo, "from_entity_id": inicio,
+        "metro_area_id": METRO_AREA, "metro_revision": _revisao_atual(),
+        "protocol_version": 1, "resolve_references": "false",
+    })
+    return decodificar(r.content)
+
+
+def _quadrado(x: int, y: int) -> list[int]:
+    def buscar():
+        r = _pedir("GET", _URL_CDN + "V4/StopMapItems", params={
+            "metroAreaId": METRO_AREA, "metroRevisionNumber": _revisao_atual(),
+            "protocolVersionId": 1, "x": x, "y": y,
+        })
+        return {0: ler_ids_pontos_do_quadrado(decodificar(r.content))}
+    return _cache_disco(f"quadrado_{x}_{y}", buscar)[0]
+
+
+def _dados_pontos(ids: list[int]) -> dict[int, dict]:
+    pontos = {}
+    for inicio in sorted({i // 100 * 100 for i in ids}):
+        pontos.update(_cache_disco(f"pontos_{inicio}", lambda: ler_pontos(_pagina_entidades(3, inicio))))
+    return {i: pontos[i] for i in ids if i in pontos}
+
+
+def _dados_linhas(ids: list[int]) -> dict[int, dict]:
+    linhas = {}
+    for inicio in sorted({i // 100 * 100 for i in ids}):
+        linhas.update(_cache_disco(f"linhas_{inicio}", lambda: ler_linhas(_pagina_entidades(4, inicio))))
+    return {i: linhas[i] for i in ids if i in linhas}
+
+
+def _chegadas(id_ponto: int) -> dict[int, list[dict]]:
+    agora = time.time()
+    em_cache = _chegadas_cache.get(id_ponto)
+    if em_cache and agora - em_cache[0] < _VALIDADE_CHEGADAS:
+        return em_cache[1]
+    r = _pedir("POST", _URL_APP + "V4/StopsArrivals", data=pedido_chegadas_pontos([id_ponto]))
+    chegadas = ler_chegadas(decodificar(r.content))
+    _chegadas_cache[id_ponto] = (agora, chegadas)
+    return chegadas
+
+
+# ---------------------------------------------------------------------------
+# Geografia e escolha do ponto
+# ---------------------------------------------------------------------------
+
+def distancia_metros(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6_371_000
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def minutos_a_pe(metros: float) -> int:
+    return max(1, math.ceil(metros * _FATOR_RUAS / _VELOCIDADE_A_PE))
+
+
+def quadrados_em_volta(lat: float, lon: float, raio: float = RAIO_METROS) -> list[tuple[int, int]]:
+    """Quadrados do mapa do Moovit (0,01° de lado: x = lon×100, y = lat×100,
+    arredondados pra baixo) que cobrem o círculo do raio em volta do ponto."""
+    dlat = raio / 111_320
+    dlon = raio / (111_320 * math.cos(math.radians(lat)))
+    xs = range(math.floor((lon - dlon) * 100), math.floor((lon + dlon) * 100) + 1)
+    ys = range(math.floor((lat - dlat) * 100), math.floor((lat + dlat) * 100) + 1)
+    return [(x, y) for x in xs for y in ys]
+
+
+def _normalizar(texto: str) -> str:
+    texto = unicodedata.normalize("NFD", texto.lower())
+    texto = "".join(c for c in texto if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", texto)).strip()
+
+
+def nome_bate(pedido: str, linha: dict) -> bool:
+    """"circular 4" / "c4" / "C4" batem com a linha C4; um trecho de duas
+    palavras ou mais do nome comprido ("saint moritz") também bate — uma
+    palavra só ("taboão") pegaria dezenas de linhas."""
+    p = _normalizar(pedido)
+    p_curto = re.sub(r"^circular\s*", "c", p).replace(" ", "")
+    nome = _normalizar(linha["nome"]).replace(" ", "")
+    if p_curto == nome or p.replace(" ", "") == nome:
+        return True
+    return " " in p and p in _normalizar(linha["descricao"])
+
+
+def escolher(pontos: dict[int, dict], chegadas_por_ponto: dict[int, dict],
+             linhas: dict[int, dict], lat: float, lon: float, agora: float) -> list[dict]:
+    """Por sentido da linha, o ponto onde dá pra pegar o ônibus mais cedo
+    (chegando lá a pé antes dele); empate fica com a menor caminhada."""
+    melhores: dict[int, dict] = {}
+    for id_ponto, ponto in pontos.items():
+        metros = distancia_metros(lat, lon, ponto["lat"], ponto["lon"])
+        andar = minutos_a_pe(metros)
+        for id_linha, chegadas in chegadas_por_ponto.get(id_ponto, {}).items():
+            if id_linha not in linhas:
+                continue
+            futuras = [
+                {"minutos": max(0, round((c["quando"] - agora) / 60)), "tempo_real": c["tempo_real"]}
+                for c in chegadas if c["quando"] >= agora - 30
+            ]
+            if not futuras:
+                continue
+            alcancaveis = [c for c in futuras if c["minutos"] >= andar]
+            opcao = {
+                "linha": linhas[id_linha], "id_linha": id_linha,
+                "ponto": ponto["nome"], "id_ponto": id_ponto,
+                "metros": round(metros), "minutos_a_pe": andar,
+                "chegadas": futuras,
+                "alcancavel": alcancaveis,
+            }
+            chave = (alcancaveis[0]["minutos"] if alcancaveis else 10_000, metros)
+            atual = melhores.get(id_linha)
+            if atual is None or chave < atual["_chave"]:
+                opcao["_chave"] = chave
+                melhores[id_linha] = opcao
+    opcoes = sorted(melhores.values(), key=lambda o: o.pop("_chave"))
+    return opcoes
+
+
+# ---------------------------------------------------------------------------
+# Entrada principal
+# ---------------------------------------------------------------------------
+
+def consultar(nome_linha: str, lat: float, lon: float, raio: float = RAIO_METROS) -> dict:
+    """{"linhas": [nomes que bateram], "opcoes": [...]} — "opcoes" vazia
+    quando a linha não passa em nenhum ponto do raio."""
+    with _trava:
+        ids_pontos = []
+        for x, y in quadrados_em_volta(lat, lon, raio):
+            ids_pontos += _quadrado(x, y)
+        pontos = {
+            i: p for i, p in _dados_pontos(ids_pontos).items()
+            if distancia_metros(lat, lon, p["lat"], p["lon"]) <= raio
+        }
+        todas_linhas = _dados_linhas(sorted({l for p in pontos.values() for l in p["linhas"]}))
+        linhas = {i: l for i, l in todas_linhas.items() if nome_bate(nome_linha, l)}
+        pontos = {i: p for i, p in pontos.items() if set(p["linhas"]) & linhas.keys()}
+        chegadas = {i: _chegadas(i) for i in pontos}
+        opcoes = escolher(pontos, chegadas, linhas, lat, lon, time.time())
+    return {"linhas": sorted({l["nome"] for l in linhas.values()}), "opcoes": opcoes}
+
+
+def _min(n: int) -> str:
+    return "agora" if n <= 0 else ("em 1 minuto" if n == 1 else f"em {n} minutos")
+
+
+def _sem_via(sentido: str) -> str:
+    """"Largo do Taboão (via BR-116)" → "Largo do Taboão" — o "via" só
+    alonga a fala."""
+    return re.sub(r"\s*\(via [^)]*\)", "", sentido).strip()
+
+
+def frase_opcao(o: dict) -> str:
+    l = o["linha"]
+    sentido = _sem_via(l["sentido"])
+    inicio = f"O {l['nome']} sentido {sentido}" if sentido else f"O {l['nome']}"
+    onde = f"no ponto {o['ponto']}" if o["ponto"] else "no ponto"
+    distancia = f"a {o['metros']} m de você ({o['minutos_a_pe']} min a pé)"
+    alcancaveis = o["alcancavel"]
+    primeiro = alcancaveis[0] if alcancaveis else o["chegadas"][0]
+    perdido = o["chegadas"][0] if o["chegadas"][0] is not primeiro else None
+    if not alcancaveis:
+        texto = (f"{inicio} passa {onde}, {distancia}, {_min(primeiro['minutos'])}, "
+                 f"mas não dá tempo de chegar lá, e não tem outro previsto depois.")
+    elif perdido:
+        texto = (f"{inicio} passa {onde}, {distancia}, {_min(perdido['minutos'])}, "
+                 f"mas esse não dá tempo. O próximo vem {_min(primeiro['minutos'])}.")
+    else:
+        texto = f"{inicio} passa {onde}, {distancia}, {_min(primeiro['minutos'])}."
+        if len(alcancaveis) > 1:
+            texto += f" O seguinte vem {_min(alcancaveis[1]['minutos'])}."
+    if not primeiro["tempo_real"]:
+        texto += " Isso é pela tabela, o ônibus está sem GPS agora."
+    return texto
+
+
+def responder(nome_linha: str, lat: float, lon: float) -> str:
+    try:
+        r = consultar(nome_linha, lat, lon)
+    except MoovitIndisponivel:
+        return "Não consegui falar com o Moovit agora pra ver o ônibus."
+    if not r["linhas"]:
+        return f"Não achei a linha {nome_linha} em nenhum ponto até {RAIO_METROS} m de você."
+    if not r["opcoes"]:
+        return f"O {', '.join(r['linhas'])} passa perto de você, mas o Moovit não tem nenhuma previsão agora."
+    return " ".join(frase_opcao(o) for o in r["opcoes"][:2])
