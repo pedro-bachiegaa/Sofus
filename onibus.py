@@ -173,7 +173,8 @@ def ler_chegadas(resposta: dict) -> dict[int, list[dict]]:
             quando = c.get(4) or c.get(3)
             if not quando:
                 continue
-            chegadas.append({"quando": quando / 1000, "tempo_real": 4 in c, "itinerario": c.get(1)})
+            chegadas.append({"quando": quando / 1000, "tempo_real": 4 in c,
+                             "itinerario": c.get(1), "viagem": c.get(2)})
         linhas[linha[1]] = sorted(chegadas, key=lambda c: c["quando"])
     return linhas
 
@@ -398,7 +399,8 @@ def escolher(pontos: dict[int, dict], chegadas_por_ponto: dict[int, dict],
             if id_linha not in linhas:
                 continue
             futuras = [
-                {"minutos": max(0, round((c["quando"] - agora) / 60)), "tempo_real": c["tempo_real"]}
+                {"minutos": max(0, round((c["quando"] - agora) / 60)), "tempo_real": c["tempo_real"],
+                 "viagem": c.get("viagem")}
                 for c in chegadas if c["quando"] >= agora - 30
             ]
             if not futuras:
@@ -569,7 +571,11 @@ _LINHA = re.compile(
     re.IGNORECASE,
 )
 _ONIBUS = re.compile(r"\b([oô]nibus|bus[aã]o|circular)\b", re.IGNORECASE)
-_SENTIDO = re.compile(r"\bsentido\s+(?:d[oa]s?\s+)?(.+?)\s*[?.!]*$", re.IGNORECASE)
+_SENTIDO = re.compile(
+    r"\bsentido\s+(?:d[oa]s?\s+)?(.+?)"
+    r"(?=\s+(?:estiver|tiver|est[aá]|for|ficar|chegar|quando|a\s+\d|em\s+\d)\b|\s*[?.!,]*$)",
+    re.IGNORECASE,
+)
 
 
 def sentido_pedido(texto: str) -> str | None:

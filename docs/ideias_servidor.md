@@ -125,7 +125,30 @@ Plano original:
   você, em 7 minutos. O próximo vem em 22."
 - **Sem previsão em tempo real:** avisar que é só o horário da tabela.
 
-### Etapa 4: o servidor monitorando
+### Etapa 4: o servidor monitorando (feita em 13/10, `onibus_aviso.py`)
+- **Pedidos:**
+  - "me avisa quando o C4 estiver a 5 minutos" → avisa com 5 minutos.
+  - Sem número ("me avisa quando o ônibus estiver chegando", "…hora de
+    sair") → avisa quando faltar o tempo a pé até o ponto + 2 minutos.
+  - "cancela o aviso do ônibus" desliga o aviso.
+- **O que ele acompanha:** a viagem que dá para pegar, pelo id da viagem no
+  Moovit. Assim, um ônibus que está perto mas não dá tempo de alcançar não
+  dispara o aviso. Se essa viagem sumir, passa para a próxima.
+- **Ritmo:** consulta a cada 30 s, por no máximo 1 h. Se o Moovit falhar 5
+  vezes seguidas, desiste e avisa.
+- **Onde o aviso chega:**
+  - Pedido pelo celular: chat + push.
+  - Pedido pelo widget: fala, com o "!" da capivara.
+- **Limite:** os avisos ficam só em memória e somem se o processo reiniciar.
+- **Sentido:** segue a mesma regra das perguntas, inclusive o "sentido pra
+  casa".
+
+**Sentido pra casa (13/10):** longe de casa, a resposta traz só o sentido
+em que o ônibus ainda passa perto de casa depois do ponto de embarque. Isso
+vem do itinerário do Moovit (entidade tipo 13). Em casa, mostra os dois
+sentidos. "Sentido X" na pergunta escolhe à mão.
+
+Plano original:
 - **Pedido avulso:** "me avisa quando o Circular 4 estiver a 5 minutos". O
   servidor consulta a cada 30 segundos e manda um push e um aviso no widget.
 - **Depois, se quiser:** o aviso automático nos dias e horários em que o Pedro

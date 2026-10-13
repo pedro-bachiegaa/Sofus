@@ -79,6 +79,7 @@ from vingadores import (
 )
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
 import onibus
+import onibus_aviso
 from tasks import (
     eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
@@ -426,6 +427,17 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
     return file_results
 
 
+def _notificar_onibus(titulo: str, texto: str) -> None:
+    """Aviso de ônibus pedido pelo celular (onibus_aviso.py): vai pro chat
+    e como push, igual aos outros avisos do servidor."""
+    save_message("assistant", texto)
+    try:
+        from push import enviar_push  # import tardio: pywebpush só existe onde o servidor roda
+        enviar_push(titulo, texto[:180])
+    except Exception as e:
+        print(f"[onibus] push falhou: {e}")
+
+
 def stream_reply(
     user_message: str, localizacao: tuple[float, float] | None = None
 ) -> Iterator[tuple[str, str]]:
@@ -562,11 +574,22 @@ def _stream_reply_impl(
             save_message("assistant", resposta_casa)
             return
 
+    # "me avisa quando o Circular 4 estiver a 5 minutos" / "cancela o aviso
+    # do ônibus" — antes da pergunta comum, que também bateria na frase.
+    lat, lon = localizacao or (None, None)
+    resposta_aviso = onibus_aviso.cancelar(user_message) or onibus_aviso.criar(
+        user_message, lat, lon, notificar=_notificar_onibus
+    )
+    if resposta_aviso is not None:
+        full_reply_parts.append(resposta_aviso)
+        yield ("text", resposta_aviso)
+        save_message("assistant", resposta_aviso)
+        return
+
     # "quanto tempo pro Circular 4?" — previsão do Moovit perto de onde o
     # Pedro está (onibus.py); minutos e distância calculados em código.
     if onibus.linha_pedida(user_message) is not None:
         yield ("status", _status_payload("onibus"))
-        lat, lon = localizacao or (None, None)
         resposta_onibus = onibus.responder_pergunta(user_message, lat, lon)
         full_reply_parts.append(resposta_onibus)
         yield ("text", resposta_onibus)

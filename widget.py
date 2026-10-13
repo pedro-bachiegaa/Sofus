@@ -111,6 +111,7 @@ from vingadores import (
 )
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
 import onibus
+import onibus_aviso
 from tasks import (
     eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
@@ -411,6 +412,16 @@ _PALAVRAS_REPETIR_ENCHIMENTO = {
     "de novo",
 }
 _PALAVRAS_GATILHO_REPETIR = {"novamente", "repete", "repita", "repetir", "repetindo"}
+
+
+def _eh_assunto_onibus(texto: str) -> bool:
+    """Pergunta de ônibus, pedido de aviso ou cancelamento do aviso — tudo
+    cai em _executar_onibus."""
+    return (
+        onibus_aviso.eh_cancelamento(texto)
+        or onibus_aviso.pedido_de_aviso(texto) is not None
+        or onibus.linha_pedida(texto) is not None
+    )
 
 
 def _eh_pedido_de_repetir(texto: str) -> bool:
@@ -1546,7 +1557,7 @@ class JanelaFlutuante:
             return
 
         # ── Caso 2d-decies: Quando passa o ônibus (onibus.py) ────
-        if onibus.linha_pedida(texto) is not None:
+        if _eh_assunto_onibus(texto):
             threading.Thread(target=self._executar_onibus, args=(texto,), daemon=True).start()
             return
 
@@ -2101,7 +2112,7 @@ class JanelaFlutuante:
         if eh_pedido_de_previsao_tempo(texto):
             self._executar_previsao_tempo()
             return
-        if onibus.linha_pedida(texto) is not None:
+        if _eh_assunto_onibus(texto):
             self._executar_onibus(texto)
             return
 
@@ -2836,7 +2847,11 @@ class JanelaFlutuante:
         self._desabilitar_botoes()
         self._atualizar_status("Vendo o ônibus...")
         try:
-            resultado = onibus.responder_pergunta(texto)
+            resultado = (
+                onibus_aviso.cancelar(texto)
+                or onibus_aviso.criar(texto, None, None, notificar=self._notificar_onibus)
+                or onibus.responder_pergunta(texto)
+            )
             self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
             self._atualizar_status("Pronto.")
             if VOZ_ATIVADA:
@@ -2849,6 +2864,16 @@ class JanelaFlutuante:
             self._atualizar_status("Erro ao ver o ônibus.")
         finally:
             self._habilitar_botoes()
+
+    def _notificar_onibus(self, titulo: str, texto: str):
+        """Aviso de ônibus pedido pelo widget (onibus_aviso.py) — chega da
+        thread que acompanha o ônibus: mostra, fala e acende o "!" da
+        capivara."""
+        self._mostrar("aviso", f"Sofos: {texto}\n\n")
+        self.estado.definir_se_livre(Estado.ALERT)
+        if VOZ_ATIVADA:
+            import voz
+            voz.falar(texto, resumir=False)
 
     def _executar_criar_task(self, texto: str):
         self._desabilitar_botoes()
