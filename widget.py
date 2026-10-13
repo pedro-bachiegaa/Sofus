@@ -110,6 +110,7 @@ from vingadores import (
     ultimo_assistido,
 )
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
+import onibus
 from tasks import (
     eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
@@ -1544,6 +1545,11 @@ class JanelaFlutuante:
             threading.Thread(target=self._executar_previsao_tempo, daemon=True).start()
             return
 
+        # ── Caso 2d-decies: Quando passa o ônibus (onibus.py) ────
+        if onibus.linha_pedida(texto) is not None:
+            threading.Thread(target=self._executar_onibus, args=(texto,), daemon=True).start()
+            return
+
         # ── Caso 2e: Pergunta sobre downloads passados ─────
         # Checado antes do Ollama de propósito — testado na prática, um
         # bloco de contexto sozinho não bastou pro modelo não inventar
@@ -2094,6 +2100,9 @@ class JanelaFlutuante:
             return
         if eh_pedido_de_previsao_tempo(texto):
             self._executar_previsao_tempo()
+            return
+        if onibus.linha_pedida(texto) is not None:
+            self._executar_onibus(texto)
             return
 
         if eh_pergunta_sobre_downloads(texto):
@@ -2818,6 +2827,26 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao consultar o tempo: {e}\n\n")
             self._atualizar_status("Erro ao consultar o tempo.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_onibus(self, texto: str):
+        """O widget fica no PC de casa, então usa a localização de casa
+        (SOFOS_CASA_LAT/LON) — ver onibus.responder_pergunta."""
+        self._desabilitar_botoes()
+        self._atualizar_status("Vendo o ônibus...")
+        try:
+            resultado = onibus.responder_pergunta(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                # Sem resumo: o modelo cortava o "pela tabela" e poderia
+                # trocar os minutos.
+                voz.falar(resultado, resumir=False)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao ver o ônibus: {e}\n\n")
+            self._atualizar_status("Erro ao ver o ônibus.")
         finally:
             self._habilitar_botoes()
 

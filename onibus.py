@@ -28,6 +28,7 @@ em código, nunca pela IA.
 
 import json
 import math
+import os
 import re
 import shutil
 import struct
@@ -435,27 +436,30 @@ def _sem_via(sentido: str) -> str:
     return re.sub(r"\s*\(via [^)]*\)", "", sentido).strip()
 
 
-def frase_opcao(o: dict) -> str:
+def _primeiro(o: dict) -> dict:
+    return o["alcancavel"][0] if o["alcancavel"] else o["chegadas"][0]
+
+
+def frase_opcao(o: dict, avisar_tabela: bool = True) -> str:
+    """Curta de propósito — também é falada pelo widget."""
     l = o["linha"]
     sentido = _sem_via(l["sentido"])
-    inicio = f"O {l['nome']} sentido {sentido}" if sentido else f"O {l['nome']}"
-    onde = f"no ponto {o['ponto']}" if o["ponto"] else "no ponto"
-    distancia = f"a {o['metros']} m de você ({o['minutos_a_pe']} min a pé)"
+    inicio = f"{l['nome']} sentido {sentido}:" if sentido else f"{l['nome']}:"
+    ponto = f"no ponto {o['ponto']}, a {o['metros']} m" if o["ponto"] else f"num ponto a {o['metros']} m"
     alcancaveis = o["alcancavel"]
-    primeiro = alcancaveis[0] if alcancaveis else o["chegadas"][0]
-    perdido = o["chegadas"][0] if o["chegadas"][0] is not primeiro else None
+    primeiro = _primeiro(o)
     if not alcancaveis:
-        texto = (f"{inicio} passa {onde}, {distancia}, {_min(primeiro['minutos'])}, "
-                 f"mas não dá tempo de chegar lá, e não tem outro previsto depois.")
-    elif perdido:
-        texto = (f"{inicio} passa {onde}, {distancia}, {_min(perdido['minutos'])}, "
-                 f"mas esse não dá tempo. O próximo vem {_min(primeiro['minutos'])}.")
+        texto = (f"{inicio} passa {_min(primeiro['minutos'])} {ponto}, mas são "
+                 f"{o['minutos_a_pe']} minutos a pé, não dá tempo.")
+    elif o["chegadas"][0] is not primeiro:
+        texto = (f"{inicio} o de {o['chegadas'][0]['minutos']} minutos não dá tempo; "
+                 f"o próximo passa {_min(primeiro['minutos'])} {ponto}.")
     else:
-        texto = f"{inicio} passa {onde}, {distancia}, {_min(primeiro['minutos'])}."
+        texto = f"{inicio} passa {_min(primeiro['minutos'])} {ponto}."
         if len(alcancaveis) > 1:
-            texto += f" O seguinte vem {_min(alcancaveis[1]['minutos'])}."
-    if not primeiro["tempo_real"]:
-        texto += " Isso é pela tabela, o ônibus está sem GPS agora."
+            texto += f" Depois, {_min(alcancaveis[1]['minutos'])}."
+    if avisar_tabela and not primeiro["tempo_real"]:
+        texto += " (pela tabela)"
     return texto
 
 
@@ -468,4 +472,66 @@ def responder(nome_linha: str, lat: float, lon: float) -> str:
         return f"Não achei a linha {nome_linha} em nenhum ponto até {RAIO_METROS} m de você."
     if not r["opcoes"]:
         return f"O {', '.join(r['linhas'])} passa perto de você, mas o Moovit não tem nenhuma previsão agora."
-    return " ".join(frase_opcao(o) for o in r["opcoes"][:2])
+    opcoes = r["opcoes"][:2]
+    tudo_tabela = not any(_primeiro(o)["tempo_real"] for o in opcoes)
+    texto = " ".join(frase_opcao(o, avisar_tabela=not tudo_tabela) for o in opcoes)
+    if tudo_tabela:
+        texto += " Tudo pela tabela, sem GPS do ônibus agora."
+    return texto
+
+
+# ---------------------------------------------------------------------------
+# Pergunta do Pedro → linha + localização
+# ---------------------------------------------------------------------------
+
+# Sem número ("cadê o ônibus?", "quando passa o circular?") = a linha que o
+# Pedro pega no dia a dia.
+LINHA_PADRAO = os.getenv("SOFOS_ONIBUS_LINHA_PADRAO", "Circular 4")
+
+_PERGUNTA = re.compile(
+    r"\b(quanto\s+(tempo|falta)|quando\s+(passa|chega|vem|sai)|que\s+horas\s+(passa|chega|vem)"
+    r"|cad[eê]|t[aá]\s+(vindo|chegando|perto|longe)|j[aá]\s+passou|vai\s+demorar|demora|falta\s+muito)\b",
+    re.IGNORECASE,
+)
+_LINHA = re.compile(
+    r"\b(circular\s*\d{1,3}|c\s?\d{1,2}(?!\d)"
+    r"|(?:linha|[oô]nibus|bus[aã]o)\s+([a-z]?\d{1,4}[a-z]?(?:-\d{1,2})?))\b",
+    re.IGNORECASE,
+)
+_ONIBUS = re.compile(r"\b([oô]nibus|bus[aã]o|circular)\b", re.IGNORECASE)
+
+
+def linha_pedida(texto: str) -> str | None:
+    """None se não for pergunta de quando o ônibus passa; senão o nome da
+    linha ("Circular 4", "c9", "8700-10"…), ou LINHA_PADRAO se ele não
+    disse qual. Só pergunta conta: "peguei o ônibus" (resposta da rotina)
+    não é."""
+    if not _PERGUNTA.search(texto):
+        return None
+    m = _LINHA.search(texto)
+    if m:
+        return (m.group(2) or m.group(1)).strip()
+    if _ONIBUS.search(texto):
+        return LINHA_PADRAO
+    return None
+
+
+def _casa() -> tuple[float, float] | None:
+    try:
+        return float(os.environ["SOFOS_CASA_LAT"]), float(os.environ["SOFOS_CASA_LON"])
+    except (KeyError, ValueError):
+        return None
+
+
+def responder_pergunta(texto: str, lat: float | None = None, lon: float | None = None) -> str | None:
+    """Entrada do chat/widget. Sem localização (widget no PC, ou o celular
+    não conseguiu pegar), usa a de casa — SOFOS_CASA_LAT/LON no .env."""
+    nome = linha_pedida(texto)
+    if nome is None:
+        return None
+    if lat is None or lon is None:
+        casa = _casa()
+        if casa is None:
+            return "Não sei onde você está: o celular não mandou a localização e não tenho a de casa configurada."
+        lat, lon = casa
+    return responder(nome, lat, lon)

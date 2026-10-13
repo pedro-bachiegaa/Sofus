@@ -379,7 +379,7 @@ def definir_callback_estado_fala(callback) -> None:
     _callback_estado_fala = callback
 
 
-def falar(texto: str, _pular_remocao_login: bool = False, velocidade: float = 1.0):
+def falar(texto: str, _pular_remocao_login: bool = False, velocidade: float = 1.0, resumir: bool = True):
     """
     Faz o Sofos falar o texto em voz alta — ENFILEIRADO: se chegar mais de
     uma fala rápido (ex: progresso passo a passo de uma tarefa, curso a
@@ -394,6 +394,10 @@ def falar(texto: str, _pular_remocao_login: bool = False, velocidade: float = 1.
 
     velocidade: 1.0 = normal, <1.0 = mais devagar (ex: 0.7 = 70% da
     velocidade). Só tem efeito no edge-tts e no Piper.
+
+    resumir=False: fala o texto inteiro mesmo sendo longo — pra respostas
+    com números calculados em código (ex: minutos do ônibus, onibus.py),
+    que o resumo do modelo pode cortar ou trocar.
 
     _pular_remocao_login: uso interno de falar_login_sala_futuro() — o
     texto ali JÁ É o login que o Pedro pediu explicitamente pra ouvir,
@@ -410,7 +414,7 @@ def falar(texto: str, _pular_remocao_login: bool = False, velocidade: float = 1.
 
     _garantir_worker_fala()
     _falando_ou_pendente.set()
-    _fila_falar.put((texto, alvo, _pular_remocao_login, velocidade))
+    _fila_falar.put((texto, alvo, _pular_remocao_login, velocidade, resumir))
 
 
 def _garantir_worker_fala():
@@ -429,14 +433,14 @@ def _worker_fala():
     (playsound é síncrono), então processar em série aqui garante que a
     próxima fala só começa depois da anterior acabar."""
     while True:
-        texto, sintetizar, pular_login, velocidade = _fila_falar.get()
+        texto, sintetizar, pular_login, velocidade, resumir = _fila_falar.get()
         if _callback_estado_fala:
             try:
                 _callback_estado_fala(True)
             except Exception:
                 pass
         try:
-            _falar_um(texto, sintetizar, pular_login, velocidade)
+            _falar_um(texto, sintetizar, pular_login, velocidade, resumir)
         except Exception as e:
             _log(f"  ✗ Erro ao falar: {e}")
         finally:
@@ -454,7 +458,8 @@ def _worker_fala():
                     pass
 
 
-def _falar_um(texto: str, sintetizar, pular_remocao_login: bool = False, velocidade: float = 1.0):
+def _falar_um(texto: str, sintetizar, pular_remocao_login: bool = False, velocidade: float = 1.0,
+             resumir: bool = True):
     """Remove URLs e o login do Sala do Futuro (nunca fazem sentido/são
     seguros falados em voz alta) e resume o texto se for longo, só então
     chama a síntese de voz."""
@@ -463,7 +468,7 @@ def _falar_um(texto: str, sintetizar, pular_remocao_login: bool = False, velocid
     texto = re.sub(r"(?im)^\s*fonte:.*$", "", texto).strip()
     if not pular_remocao_login:
         texto = _remover_login_sala_futuro(texto)
-    sintetizar(_resumir_para_fala(texto), velocidade)
+    sintetizar(_resumir_para_fala(texto) if resumir else texto, velocidade)
 
 
 # RA/Dígito/Senha (login do Sala do Futuro, ver tarefas.ler_login) nunca

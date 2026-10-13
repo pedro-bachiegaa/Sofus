@@ -78,6 +78,7 @@ from vingadores import (
     ultimo_assistido,
 )
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
+import onibus
 from tasks import (
     eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
@@ -425,9 +426,13 @@ def _resolve_file_request(user_message: str) -> Iterator[tuple[str, str]]:
     return file_results
 
 
-def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
-    """Yields (kind, value) pairs: ("text", chunk) or ("status", tool_name)."""
-    yield from _stream_reply_impl(user_message)
+def stream_reply(
+    user_message: str, localizacao: tuple[float, float] | None = None
+) -> Iterator[tuple[str, str]]:
+    """Yields (kind, value) pairs: ("text", chunk) or ("status", tool_name).
+    `localizacao` (lat, lon) vem do celular só quando a pergunta parece ser
+    de ônibus (ver static/mobile/main.js)."""
+    yield from _stream_reply_impl(user_message, localizacao)
     # Menção de pendência de rotina (rotina.py) — só DEPOIS da resposta
     # real estar completa, nunca antes (diferente da saudação acima):
     # "responde minha pergunta primeiro, pendência depois" é pedido
@@ -443,7 +448,9 @@ def stream_reply(user_message: str) -> Iterator[tuple[str, str]]:
         save_message("assistant", mencao)
 
 
-def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
+def _stream_reply_impl(
+    user_message: str, localizacao: tuple[float, float] | None = None
+) -> Iterator[tuple[str, str]]:
     save_message("user", user_message)
     recent_history = get_all_messages()[-HISTORY_LIMIT:]
     system_message = _build_system_message(user_message)
@@ -554,6 +561,17 @@ def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
             yield ("text", resposta_casa)
             save_message("assistant", resposta_casa)
             return
+
+    # "quanto tempo pro Circular 4?" — previsão do Moovit perto de onde o
+    # Pedro está (onibus.py); minutos e distância calculados em código.
+    if onibus.linha_pedida(user_message) is not None:
+        yield ("status", _status_payload("onibus"))
+        lat, lon = localizacao or (None, None)
+        resposta_onibus = onibus.responder_pergunta(user_message, lat, lon)
+        full_reply_parts.append(resposta_onibus)
+        yield ("text", resposta_onibus)
+        save_message("assistant", resposta_onibus)
+        return
 
     # "qual o caminho/rota de X para Y" — cálculo de rota de metrô/CPTM é
     # 100% em código (grafo real, transporte.py), nunca narrado pelo

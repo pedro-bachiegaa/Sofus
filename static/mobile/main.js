@@ -10,6 +10,7 @@ const chatCore = createSofosCore(document.getElementById("chat-core-canvas"), 22
 const TOKEN_KEY = "sofos_mobile_token";
 
 const STATUS_LABELS = {
+  onibus: "vendo o ônibus...",
   remember_fact: "guardando memória...",
   learn_from_wikipedia: "estudando...",
   learn_topic_deeply: "estudando a fundo...",
@@ -382,6 +383,24 @@ logoutButton.addEventListener("click", () => {
 // resposta falada) é tudo em cima disso: grava, transcreve em
 // /api/transcrever, manda o texto por aqui como se tivesse sido digitado,
 // e se veio de voz também toca a resposta em áudio (ver falarResposta).
+// Pergunta de ônibus ("quanto tempo pro circular 4?", "cadê o ônibus?")
+// vai junto com a localização, pro Sofos achar os pontos perto sem o Pedro
+// dizer onde está. De propósito mais larga que a regra do servidor
+// (onibus.linha_pedida): pegar a localização à toa não faz mal, e quem
+// decide se é mesmo pergunta de ônibus é o servidor.
+const PARECE_ONIBUS = /[oô]nibus|bus[aã]o|circular|linha\s+\d|\bc\s?\d{1,2}\b/i;
+
+function pegarLocalizacao() {
+  if (!navigator.geolocation) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude }),
+      () => resolve(null), // negou ou falhou: o servidor usa a de casa
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 },
+    );
+  });
+}
+
 async function sendMessage(text, { falarResposta = false } = {}) {
   addMessage("user", text);
   chatInput.value = "";
@@ -393,10 +412,15 @@ async function sendMessage(text, { falarResposta = false } = {}) {
   let accumulated = "";
 
   try {
+    const corpo = { message: text };
+    if (PARECE_ONIBUS.test(text)) {
+      setState("executando", "pegando sua localização...");
+      Object.assign(corpo, (await pegarLocalizacao()) || {});
+    }
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ message: text }),
+      body: JSON.stringify(corpo),
     });
 
     if (response.status === 401) {

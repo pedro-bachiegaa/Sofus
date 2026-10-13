@@ -99,6 +99,10 @@ app.include_router(rotas_tarefas)
 
 class ChatRequest(BaseModel):
     message: str
+    # Só quando a pergunta parece de ônibus (static/mobile/main.js pede a
+    # localização ao navegador nesse caso) — ver onibus.py.
+    lat: float | None = None
+    lon: float | None = None
 
 
 class TtsRequest(BaseModel):
@@ -278,7 +282,8 @@ def stats(_: None = Depends(require_auth)) -> dict:
 @app.post("/api/chat")
 def chat(request: ChatRequest, _: None = Depends(require_auth)) -> StreamingResponse:
     def event_stream():
-        for kind, value in stream_reply(request.message):
+        localizacao = (request.lat, request.lon) if request.lat is not None and request.lon is not None else None
+        for kind, value in stream_reply(request.message, localizacao):
             if kind == "text":
                 safe_chunk = value.replace("\n", "\\n")
                 yield f"data: {safe_chunk}\n\n"

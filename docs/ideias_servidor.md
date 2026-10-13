@@ -100,7 +100,20 @@ Plano original:
 - Quem calcula o tempo é o código, não a IA, que é a regra de sempre do Sofos.
 - Os testes usam as respostas guardadas na etapa 1.
 
-### Etapa 3: perguntar pelo chat
+### Etapa 3: perguntar pelo chat (feita em 13/10)
+- **Regra:** `onibus.linha_pedida`. Precisa de uma palavra de pergunta
+  ("quanto tempo", "quando passa", "cadê", "tá vindo"…) e de uma linha ou
+  da palavra ônibus. Assim, "peguei o ônibus", que é resposta da rotina,
+  não cai aqui.
+- **Sem linha na pergunta:** "cadê o ônibus?" usa o Circular 4
+  (`SOFOS_ONIBUS_LINHA_PADRAO`).
+- **No celular:** se a frase parece de ônibus, a página pega o GPS e manda
+  `lat`/`lon` no `/api/chat`.
+- **No widget:** ainda não usa o Buscar (`pyicloud`). Por enquanto usa a
+  localização de casa (`SOFOS_CASA_LAT`/`SOFOS_CASA_LON` no `.env`), que
+  também serve de reserva quando o celular não consegue o GPS.
+
+Plano original:
 - **Frases:** "quanto tempo pro Circular 4?", "quando passa o circular?",
   "cadê o ônibus?". São reconhecidas por regra, como as outras rotas.
 - Também vale para outras linhas: "quanto falta pro [qualquer linha]?".
