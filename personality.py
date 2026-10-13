@@ -44,6 +44,12 @@ _CHANCE_DIA_SEMANA_ESPECIAL = 0.15
 # (registrar_interacao() no boot já marca "agora", então a mensagem
 # seguinte cai naturalmente aqui).
 _GAP_MINIMO_SEGUNDOS = 90
+# Quanto tempo sem conversa até talvez_saudacao_de_retorno() achar que vale
+# um "você voltou". Antes era o mesmo _GAP_MINIMO_SEGUNDOS acima, então
+# qualquer pausa de 2 min entre duas perguntas ganhava um "De volta tão
+# cedo?" na frente da resposta (visto em 13/10/2026: três seguidas em 10
+# min) — contra o "baixa frequência" que o Pedro pediu.
+_GAP_PARA_SAUDAR_SEGUNDOS = int(os.getenv("SOFOS_SAUDACAO_GAP_MINUTOS", "120")) * 60  # 2 h, escolha do Pedro
 _GAP_RETORNO_RAPIDO_SEGUNDOS = 2 * 3600
 _GAP_RETORNO_HORAS_SEGUNDOS = 24 * 3600
 
@@ -212,7 +218,7 @@ def talvez_saudacao_de_retorno() -> str | None:
     """Única função deste módulo que toca o banco — widget.py e
     llm_client.py chamam só isso, sem calcular gap nem mexer em db.py
     diretamente. Lê a última interação registrada, decide se o intervalo
-    justifica uma saudação (ver _GAP_MINIMO_SEGUNDOS) e, se sim, já marca
+    justifica uma saudação (ver _GAP_PARA_SAUDAR_SEGUNDOS) e, se sim, já marca
     'agora' como nova última interação antes de devolver o texto. None
     quando não é a hora de saudar (conversa recente, saudação desativada,
     ou qualquer falha ao ler/gravar o banco — nunca deve travar quem
@@ -240,7 +246,7 @@ def talvez_saudacao_de_retorno() -> str | None:
         return gerar_saudacao(horario=agora, ultima_interacao=agora - timedelta(days=2))
 
     gap = (agora - ultima).total_seconds()
-    if gap < _GAP_MINIMO_SEGUNDOS:
+    if gap < max(_GAP_MINIMO_SEGUNDOS, _GAP_PARA_SAUDAR_SEGUNDOS):
         return None
 
     return gerar_saudacao(horario=agora, ultima_interacao=ultima)

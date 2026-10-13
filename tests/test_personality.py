@@ -90,6 +90,18 @@ class RetornoTests(unittest.TestCase):
         resultado = personality.talvez_saudacao_de_retorno()
         self.assertIsNone(resultado)
 
+    def test_pausa_de_minutos_entre_perguntas_nao_gera_saudacao(self):
+        # 13/10/2026: perguntas de ônibus com 3-20 min de intervalo
+        # ganhavam "De volta tão cedo?" na frente de cada resposta.
+        for minutos in (3, 10, 25, 90):
+            with self.subTest(minutos=minutos):
+                db.marcar_interacao_agora((datetime.now() - timedelta(minutes=minutos)).isoformat())
+                self.assertIsNone(personality.talvez_saudacao_de_retorno())
+
+    def test_duas_horas_sem_conversa_gera_saudacao(self):
+        db.marcar_interacao_agora((datetime.now() - timedelta(hours=3)).isoformat())
+        self.assertIsNotNone(personality.talvez_saudacao_de_retorno())
+
 
 class AntiRepeticaoTests(unittest.TestCase):
     def setUp(self):
