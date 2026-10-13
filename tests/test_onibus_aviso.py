@@ -42,6 +42,23 @@ class PedidoTests(unittest.TestCase):
             with self.subTest(texto=texto):
                 self.assertIsNone(onibus_aviso.pedido_de_aviso(texto))
 
+    def test_continuacao_logo_depois_de_perguntar(self):
+        # Pedido real do Pedro (13/10): perguntou "quanto tempo pro circular
+        # sentido Taboão" e depois "me avisa quando ele estiver a 4 minutos".
+        with mock.patch.object(onibus, "_ultima_consulta", {"em": 0.0, "linha": None, "sentido": None}):
+            self.assertIsNone(onibus_aviso.pedido_de_aviso("Me avisa quando ele estiver a 4 minutos"))
+            onibus.lembrar_consulta("Circular 4", "Taboão")
+            self.assertEqual(onibus_aviso.pedido_de_aviso("Me avisa quando ele estiver a 4 minutos"),
+                             {"linha": "Circular 4", "minutos": 4, "sentido": "Taboão"})
+            self.assertEqual(onibus_aviso.pedido_de_aviso("me avisa na hora de sair")["minutos"], None)
+            # Lembrete comum continua sendo lembrete.
+            self.assertIsNone(onibus_aviso.pedido_de_aviso("me avisa em 5 minutos de tomar remédio"))
+
+    def test_continuacao_expira(self):
+        with mock.patch.object(onibus, "_ultima_consulta",
+                               {"em": 0.0, "linha": "Circular 4", "sentido": None}):  # em = 1970
+            self.assertIsNone(onibus_aviso.pedido_de_aviso("me avisa quando ele estiver a 4 minutos"))
+
     def test_cancelamento(self):
         self.assertTrue(onibus_aviso.eh_cancelamento("cancela o aviso do ônibus"))
         self.assertTrue(onibus_aviso.eh_cancelamento("para de me avisar do circular"))

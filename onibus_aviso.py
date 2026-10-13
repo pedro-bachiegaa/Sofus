@@ -29,24 +29,34 @@ _CANCELA = re.compile(r"\b(cancel[ae]|par[ae]|esquece|desliga|tira)\b.*\bavis(o|
                       re.IGNORECASE)
 
 
+_CONTINUACAO = re.compile(r"\b(ele|estiver|tiver|chegando|hora\s+de\s+sair)\b", re.IGNORECASE)
+
+
 def pedido_de_aviso(texto: str) -> dict | None:
     """{"linha", "minutos" (None = hora de sair), "sentido"} ou None.
     Precisa de "avisa" + uma linha/ônibus: "me avisa quando o c4 estiver a
-    5 min", "me avisa quando for hora de sair pro ônibus"."""
+    5 min", "me avisa quando for hora de sair pro ônibus". Logo depois de
+    uma pergunta de ônibus, vale também sem dizer a linha: "me avisa quando
+    ele estiver a 4 minutos" — mas só com "ele/estiver/chegando/hora de
+    sair", senão "me avisa em 5 minutos de tomar remédio" viraria ônibus."""
     if not _AVISA.search(texto) or _CANCELA.search(texto):
         return None
+    sentido = onibus.sentido_pedido(texto)
     m = onibus._LINHA.search(texto)
     if m:
         linha = (m.group(2) or m.group(1)).strip()
     elif onibus._ONIBUS.search(texto):
         linha = onibus.LINHA_PADRAO
+    elif _CONTINUACAO.search(texto) and onibus.consulta_recente():
+        anterior = onibus.consulta_recente()
+        linha, sentido = anterior["linha"], sentido or anterior["sentido"]
     else:
         return None
     minutos = _MINUTOS.search(texto)
     return {
         "linha": linha,
         "minutos": int(minutos.group(1)) if minutos else None,
-        "sentido": onibus.sentido_pedido(texto),
+        "sentido": sentido,
     }
 
 

@@ -606,6 +606,23 @@ def _casa() -> tuple[float, float] | None:
         return None
 
 
+# Última pergunta de ônibus respondida — pra "me avisa quando ELE estiver
+# a 4 minutos" logo em seguida saber de que linha/sentido se trata (ver
+# onibus_aviso.pedido_de_aviso).
+_ultima_consulta = {"em": 0.0, "linha": None, "sentido": None}
+VALIDADE_CONSULTA = 10 * 60
+
+
+def lembrar_consulta(linha: str, sentido: str | None) -> None:
+    _ultima_consulta.update(em=time.time(), linha=linha, sentido=sentido)
+
+
+def consulta_recente() -> dict | None:
+    if _ultima_consulta["linha"] and time.time() - _ultima_consulta["em"] <= VALIDADE_CONSULTA:
+        return {"linha": _ultima_consulta["linha"], "sentido": _ultima_consulta["sentido"]}
+    return None
+
+
 def responder_pergunta(texto: str, lat: float | None = None, lon: float | None = None) -> str | None:
     """Entrada do chat/widget. Sem localização (widget no PC, ou o celular
     não conseguiu pegar), usa a de casa — SOFOS_CASA_LAT/LON no .env."""
@@ -617,4 +634,6 @@ def responder_pergunta(texto: str, lat: float | None = None, lon: float | None =
         if casa is None:
             return "Não sei onde você está: o celular não mandou a localização e não tenho a de casa configurada."
         lat, lon = casa
-    return responder(nome, lat, lon, sentido_pedido(texto))
+    sentido = sentido_pedido(texto)
+    lembrar_consulta(nome, sentido)
+    return responder(nome, lat, lon, sentido)
