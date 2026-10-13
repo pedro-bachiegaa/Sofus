@@ -111,6 +111,11 @@ registrar("security.alarm", Nivel.SEGURO, "Armar ou desarmar o alarme de movimen
 # security.alarm acima. SEGURO, não precisa confirmar a cada pedido.
 registrar("media.spotify", Nivel.SEGURO, "Controlar playback ou playlists do Spotify")
 
+# Excluir é lógico (tarefas_store.excluir_tarefa só marca excluida_em), mas
+# some da lista e cancela os lembretes — e o pedido vem de texto livre
+# interpretado pela IA, então confirma antes.
+registrar("tarefas.excluir", Nivel.CONFIRMAR, "Excluir uma tarefa da lista")
+
 registrar("financas.registrar_gasto_rotina", Nivel.CONFIRMAR,
           "Registrar um gasto de rotina detectado como ausente")
 registrar("rotina.alterar_excecao_permanente", Nivel.CONFIRMAR,

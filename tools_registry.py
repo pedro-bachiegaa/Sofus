@@ -128,6 +128,7 @@ from spotify import (
     spotify_tocar_playlist,
 )
 from tarefas import OPEN_SALA_FUTURO_TOOL, open_sala_futuro
+import tarefas_chat
 
 
 @dataclass(frozen=True)
@@ -225,6 +226,16 @@ def _resolver_caminho_email(args: dict) -> "ArgsValidos | ArgsInvalidos":
     )
 
 
+def _resolver_tarefa_excluir(args: dict) -> "ArgsValidos | ArgsInvalidos":
+    """Fixa a tarefa ANTES da confirmação: "essa tarefa" vira "#7". Sem
+    isso, se o contexto mudasse entre o "Confirma?" e o "sim", seria
+    excluída outra tarefa que não a confirmada."""
+    tarefa, erro = tarefas_chat.achar_tarefa(args.get("tarefa"))
+    if erro:
+        return ArgsInvalidos(erro)
+    return ArgsValidos({"tarefa": f"#{tarefa['id']}"})
+
+
 REGISTRO: dict[str, Tool] = {
     # Só leitura (a pesquisa) ou só grava na base de conhecimento do
     # próprio Sofos (o estudo) — sem Permission Manager, como as outras de
@@ -232,6 +243,16 @@ REGISTRO: dict[str, Tool] = {
     # ficado fora daqui: o chat livre (groq_client) só oferece ao modelo o
     # que está neste registro, então o Sofos não conseguia mais estudar.
     "pesquisar_na_web": Tool(PESQUISAR_WEB_TOOL, pesquisar_na_web),
+    # Gerenciador de tarefas (tarefas_chat.py). Mexer na tarefa é
+    # reversível pela própria tela — sem confirmação; excluir confirma.
+    **{
+        nome: Tool(schema, handler)
+        for nome, (schema, handler) in tarefas_chat.FERRAMENTAS.items()
+        if nome != "excluir_tarefa"
+    },
+    "excluir_tarefa": Tool(
+        tarefas_chat.EXCLUIR_TAREFA_TOOL, tarefas_chat.excluir_tarefa, "tarefas.excluir", _resolver_tarefa_excluir
+    ),
     # Lembretes pelo chat livre: antes o Groq não tinha como criar/mudar
     # lembrete e ensinava a usar o Calendário do Windows (ver lembretes.py).
     "criar_lembrete": Tool(CRIAR_LEMBRETE_TOOL, criar_lembrete_por_pedido),
@@ -287,7 +308,11 @@ REGISTRO: dict[str, Tool] = {
     "spotify_mais_ouvidas": Tool(SPOTIFY_MAIS_OUVIDAS_TOOL, spotify_mais_ouvidas),
 }
 
-SCHEMAS = [tool.schema for tool in REGISTRO.values()]
+# As de tarefa ficam FORA do chat livre: somariam ~1,2k tokens em toda
+# pergunta (o plano grátis da Groq é 8k/min por modelo e uma pergunta já
+# gasta ~3,5k). Pedido de tarefa é reconhecido antes, por regex, e vai
+# pra tarefas_chat.resolver_pedido, que manda só elas pro modelo.
+SCHEMAS = [tool.schema for nome, tool in REGISTRO.items() if nome not in tarefas_chat.FERRAMENTAS]
 
 # Só o que a rota de arquivo/site (tarefas.eh_pedido_de_tarefa) resolve —
 # é o que o planejador LOCAL recebe (widget._resolver_tarefa e o mesmo
@@ -310,6 +335,8 @@ def _detalhe_confirmacao(nome: str, args: dict) -> str:
     corrigido, nunca o que o modelo chutou originalmente."""
     if nome == "enviar_arquivo_email":
         return f"mandar '{args.get('path', '?')}' por e-mail"
+    if nome == "excluir_tarefa":
+        return tarefas_chat.detalhe_confirmacao_excluir(args)
     return f"rodar {nome}({args})"
 
 

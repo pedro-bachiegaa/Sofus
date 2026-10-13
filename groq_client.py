@@ -96,6 +96,46 @@ def _postar(corpo: dict) -> requests.Response:
         raise GroqIndisponivelError(f"falha de rede: {e}") from e
 
 
+def _postar_esperando_limite(corpo: dict) -> requests.Response:
+    resp = _postar(corpo)
+    if resp.status_code == 429:
+        espera = re.search(r"try again in ([\d.]+)s", resp.text)
+        if espera and float(espera.group(1)) <= ESPERA_MAXIMA_LIMITE:
+            print(f"[GROQ] limite por minuto, esperando {float(espera.group(1)):.0f}s pra tentar de novo")
+            time.sleep(float(espera.group(1)) + 0.5)
+            resp = _postar(corpo)
+    if not resp.ok:
+        raise GroqIndisponivelError(f"{resp.status_code}: {resp.text}")
+    return resp
+
+
+def escolher_ferramenta(mensagens: list[dict], schemas: list[dict], modelo: str | None = None) -> tuple[str, dict]:
+    """Obriga o modelo a escolher UMA das `schemas` (tool_choice=required)
+    e devolve (nome, args) sem executar — quem chama executa pelo
+    tools_registry. Usado por tarefas_chat.py: lá o pedido já foi
+    reconhecido como "mexer em tarefa", então conversa solta não serve."""
+    if not GROQ_API_KEY:
+        raise GroqIndisponivelError("GROQ_API_KEY não configurada.")
+    resp = _postar_esperando_limite(
+        {
+            "model": modelo or GROQ_MODEL,
+            "messages": mensagens,
+            "tools": schemas,
+            "tool_choice": "required",
+            "temperature": 0.1,
+        }
+    )
+    chamadas = resp.json()["choices"][0]["message"].get("tool_calls") or []
+    if not chamadas:
+        raise GroqIndisponivelError("o modelo não escolheu ferramenta nenhuma")
+    chamada = chamadas[0]["function"]
+    try:
+        args = json.loads(chamada.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        args = {}
+    return chamada["name"], args
+
+
 def responder_com_ferramentas(mensagens: list[dict]) -> str:
     """mensagens no formato Ollama/OpenAI ({"role": ..., "content": ...}).
     Levanta GroqIndisponivelError se a chave não estiver configurada ou a

@@ -125,6 +125,7 @@ from tasks import (
     resolver_lembrete_diario,
     resolver_listar_tasks,
 )
+import tarefas_chat
 from tarefas_pessoais import (
     eh_pedido_de_adicionar_tarefa,
     eh_pedido_de_concluir_tarefa,
@@ -1350,6 +1351,18 @@ class JanelaFlutuante:
             ).start()
             return
 
+        # ── Caso 2d-bis-tarefas: Gerenciador de tarefas pelo chat
+        # (tarefas_chat.py) — "coloca essa tarefa como prioridade alta",
+        # "o que falta na tarefa do otorrino?". Antes do lembrete comum e
+        # da lista antiga, mesmo motivo do llm_client.py.
+        if tarefas_chat.eh_pedido_de_gerenciar_tarefa(texto):
+            threading.Thread(
+                target=self._executar_gerenciar_tarefa,
+                args=(texto,),
+                daemon=True,
+            ).start()
+            return
+
         # ── Caso 2d-ter: Tarefa por EVENTO (tasks.py) — "quando eu chegar
         # em casa, me lembre de X" — checado ANTES do lembrete comum
         # abaixo de propósito: "amanhã quando eu chegar em casa, lembre
@@ -2004,6 +2017,10 @@ class JanelaFlutuante:
             self._executar_galeria(texto)
             return
 
+        if tarefas_chat.eh_pedido_de_gerenciar_tarefa(texto):
+            self._executar_gerenciar_tarefa(texto)
+            return
+
         # Tarefa por EVENTO checada ANTES do lembrete comum, mesmo motivo
         # da versão em thread acima: "amanhã quando eu chegar em casa,
         # lembre de X" também bate no lembrete comum se checado primeiro.
@@ -2200,6 +2217,8 @@ class JanelaFlutuante:
             if GROQ_API_KEY:
                 try:
                     texto = groq_client.responder_com_ferramentas(mensagens)
+                except permissions.PrecisaConfirmacao as exc:
+                    texto = exc.mensagem  # a pergunta "Confirma?" é a resposta
                 except Exception as e:
                     print(f"[GROQ] falhou, caindo pro Ollama local: {e}")
             if texto is None:
@@ -2751,6 +2770,24 @@ class JanelaFlutuante:
         except Exception as e:
             self._mostrar("erro", f"Erro ao tirar da lista: {e}\n\n")
             self._atualizar_status("Erro ao tirar da lista.")
+        finally:
+            self._habilitar_botoes()
+
+    def _executar_gerenciar_tarefa(self, texto: str):
+        self._desabilitar_botoes()
+        try:
+            try:
+                resultado = tarefas_chat.resolver_pedido(texto)
+            except permissions.PrecisaConfirmacao as exc:
+                resultado = exc.mensagem
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado)
+        except Exception as e:
+            self._mostrar("erro", f"Erro ao mexer na tarefa: {e}\n\n")
+            self._atualizar_status("Erro na tarefa.")
         finally:
             self._habilitar_botoes()
 

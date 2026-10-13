@@ -93,6 +93,7 @@ from tasks import (
     resolver_lembrete_diario,
     resolver_listar_tasks,
 )
+import tarefas_chat
 from tarefas_pessoais import (
     eh_pedido_de_adicionar_tarefa,
     eh_pedido_de_concluir_tarefa,
@@ -627,6 +628,21 @@ def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
     # verdade (visto ao vivo: "Marca o episódio 11..." pelo celular
     # respondeu que tinha marcado "no Sala do Futuro", um recurso nem
     # relacionado, e nada foi gravado).
+    # Gerenciador de tarefas pelo chat (tarefas_chat.py) — antes do
+    # lembrete comum ("me lembra dessa tarefa amanhã às 9h" é lembrete DA
+    # tarefa) e antes da lista antiga, que pegaria "coloca essa tarefa como
+    # prioridade alta" como "adicionar". Criar com data/cancelar por número
+    # continuam no tasks.py (o próprio eh_pedido_ deixa passar).
+    if tarefas_chat.eh_pedido_de_gerenciar_tarefa(user_message):
+        try:
+            resposta_tarefa = tarefas_chat.resolver_pedido(user_message)
+        except permissions.PrecisaConfirmacao as exc:
+            resposta_tarefa = exc.mensagem
+        full_reply_parts.append(resposta_tarefa)
+        yield ("text", resposta_tarefa)
+        save_message("assistant", resposta_tarefa)
+        return
+
     # Tarefa por EVENTO (tasks.py) checada ANTES do lembrete comum: "amanhã
     # quando eu chegar em casa, me lembre de X" também tem "amanhã" +
     # "lembre" e seria engolida pelo lembrete comum (interpretaria "amanhã
@@ -948,6 +964,14 @@ def _stream_reply_impl(user_message: str) -> Iterator[tuple[str, str]]:
             full_reply_parts.append(texto)
             yield ("text", texto)
             save_message("assistant", "".join(full_reply_parts))
+            return
+        except permissions.PrecisaConfirmacao as exc:
+            # Ferramenta que pede "sim/não" (e-mail, excluir tarefa): a
+            # pergunta é a resposta. Antes caía no except genérico abaixo e
+            # o Ollama respondia por cima, com a confirmação pendurada.
+            full_reply_parts.append(exc.mensagem)
+            yield ("text", exc.mensagem)
+            save_message("assistant", exc.mensagem)
             return
         except Exception as e:
             print(f"[GROQ] falhou, caindo pro Ollama local: {e}")

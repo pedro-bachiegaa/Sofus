@@ -107,6 +107,13 @@ def resolver_concluir_tarefa(texto: str) -> str:
         palavras = busca.split()
         candidatos = [t for t in pendentes if all(p in _normalizar(t["titulo"]) for p in palavras)]
     if not candidatos:
+        # "marca ligar pra clínica como feito" sem dizer "subtarefa": se não
+        # é tarefa, pode ser um passo de uma (só se for um, sem ambiguidade).
+        import tarefas_chat
+
+        sub, _, _ = tarefas_chat.achar_subtarefa(busca)
+        if sub is not None:
+            return tarefas_chat.concluir_subtarefa(sub["texto"], f"#{sub['tarefa_id']}")
         return f"Não achei nada na lista parecido com '{busca}'."
 
     tarefa = min(candidatos, key=lambda t: len(t["titulo"]))
