@@ -173,7 +173,7 @@ def ler_chegadas(resposta: dict) -> dict[int, list[dict]]:
             quando = c.get(4) or c.get(3)
             if not quando:
                 continue
-            chegadas.append({"quando": quando / 1000, "tempo_real": 4 in c})
+            chegadas.append({"quando": quando / 1000, "tempo_real": 4 in c, "itinerario": c.get(1)})
         linhas[linha[1]] = sorted(chegadas, key=lambda c: c["quando"])
     return linhas
 
@@ -215,6 +215,17 @@ def ler_linhas(resposta: dict) -> dict[int, dict]:
                 "sentido": sentido.get(3, ""),
             }
     return linhas
+
+
+def ler_itinerarios(resposta: dict) -> dict[int, list[int]]:
+    """Página de EntitiesPage tipo 13 → {id do itinerário: [ids dos pontos
+    em ordem]}. O id do itinerário vem em cada chegada (campo 1)."""
+    itinerarios = {}
+    for item in resposta.get(1, []):
+        it = item.get(1, {}).get(9)
+        if it:
+            itinerarios[it[1]] = list(it.get(2, []))
+    return itinerarios
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +325,12 @@ def _dados_linhas(ids: list[int]) -> dict[int, dict]:
     return {i: linhas[i] for i in ids if i in linhas}
 
 
+def _itinerario(id_itinerario: int) -> list[int]:
+    inicio = id_itinerario // 100 * 100
+    pagina = _cache_disco(f"itinerarios_{inicio}", lambda: ler_itinerarios(_pagina_entidades(13, inicio)))
+    return pagina.get(id_itinerario, [])
+
+
 def _chegadas(id_ponto: int) -> dict[int, list[dict]]:
     agora = time.time()
     em_cache = _chegadas_cache.get(id_ponto)
@@ -393,6 +410,7 @@ def escolher(pontos: dict[int, dict], chegadas_por_ponto: dict[int, dict],
                 "metros": round(metros), "minutos_a_pe": andar,
                 "chegadas": futuras,
                 "alcancavel": alcancaveis,
+                "itinerario": next((c.get("itinerario") for c in chegadas if c.get("itinerario")), None),
             }
             chave = (alcancaveis[0]["minutos"] if alcancaveis else 10_000, metros)
             atual = melhores.get(id_linha)
@@ -403,13 +421,50 @@ def escolher(pontos: dict[int, dict], chegadas_por_ponto: dict[int, dict],
     return opcoes
 
 
+RAIO_CASA = 600  # metros — "estou em casa" / "esse ônibus passa em casa"
+
+
+def passa_perto_de_casa_depois(itinerario: list[int], id_ponto: int,
+                               pontos: dict[int, dict], casa: tuple[float, float]) -> bool:
+    """Depois do ponto onde o Pedro vai embarcar, esse sentido ainda passa
+    a até RAIO_CASA de casa? É isso que faz um sentido ser "pra casa": o C4
+    passa perto de casa no MEIO do caminho, então do lado do Largo do
+    Taboão o sentido pra casa é Jd. Saint Moritz, e do lado do Jardim é o
+    contrário."""
+    depois = itinerario[itinerario.index(id_ponto) + 1:] if id_ponto in itinerario else itinerario
+    return any(
+        distancia_metros(casa[0], casa[1], pontos[i]["lat"], pontos[i]["lon"]) <= RAIO_CASA
+        for i in depois if i in pontos
+    )
+
+
+def filtrar_sentido(opcoes: list[dict], sentido_pedido: str | None, longe_de_casa: bool) -> list[dict]:
+    """Qual(is) sentido(s) responder:
+    - "sentido Largo do Taboão" na pergunta → esse, se existir;
+    - longe de casa → só o(s) que ainda passa(m) perto de casa;
+    - em casa, ou se nenhum serve → todos (como antes)."""
+    if sentido_pedido:
+        p = _normalizar(sentido_pedido)
+        pedidos = [o for o in opcoes if p and p in _normalizar(o["linha"]["sentido"])]
+        if pedidos:
+            return pedidos
+    if longe_de_casa:
+        pra_casa = [o for o in opcoes if o.get("pra_casa")]
+        if pra_casa:
+            return pra_casa
+    return opcoes
+
+
 # ---------------------------------------------------------------------------
 # Entrada principal
 # ---------------------------------------------------------------------------
 
-def consultar(nome_linha: str, lat: float, lon: float, raio: float = RAIO_METROS) -> dict:
+def consultar(nome_linha: str, lat: float, lon: float, raio: float = RAIO_METROS,
+              casa: tuple[float, float] | None = None, sentido: str | None = None) -> dict:
     """{"linhas": [nomes que bateram], "opcoes": [...]} — "opcoes" vazia
-    quando a linha não passa em nenhum ponto do raio."""
+    quando a linha não passa em nenhum ponto do raio. Com `casa`, marca em
+    cada opção se é o sentido "pra casa" e, longe de casa, só fica com ele
+    (ver filtrar_sentido)."""
     with _trava:
         ids_pontos = []
         for x, y in quadrados_em_volta(lat, lon, raio):
@@ -423,7 +478,16 @@ def consultar(nome_linha: str, lat: float, lon: float, raio: float = RAIO_METROS
         pontos = {i: p for i, p in pontos.items() if set(p["linhas"]) & linhas.keys()}
         chegadas = {i: _chegadas(i) for i in pontos}
         opcoes = escolher(pontos, chegadas, linhas, lat, lon, time.time())
-    return {"linhas": sorted({l["nome"] for l in linhas.values()}), "opcoes": opcoes}
+        longe_de_casa = False
+        if casa:
+            longe_de_casa = distancia_metros(lat, lon, casa[0], casa[1]) > RAIO_CASA
+            for o in opcoes:
+                itinerario = _itinerario(o["itinerario"]) if o["itinerario"] else []
+                o["pra_casa"] = passa_perto_de_casa_depois(
+                    itinerario, o["id_ponto"], _dados_pontos(itinerario), casa)
+        opcoes = filtrar_sentido(opcoes, sentido, longe_de_casa)
+    return {"linhas": sorted({l["nome"] for l in linhas.values()}), "opcoes": opcoes,
+            "longe_de_casa": longe_de_casa}
 
 
 def _min(n: int) -> str:
@@ -445,6 +509,8 @@ def frase_opcao(o: dict, avisar_tabela: bool = True) -> str:
     l = o["linha"]
     sentido = _sem_via(l["sentido"])
     inicio = f"{l['nome']} sentido {sentido}:" if sentido else f"{l['nome']}:"
+    if o.get("rotulo_casa"):
+        inicio = f"{l['nome']} pra casa (sentido {sentido}):" if sentido else f"{l['nome']} pra casa:"
     ponto = f"no ponto {o['ponto']}, a {o['metros']} m" if o["ponto"] else f"num ponto a {o['metros']} m"
     alcancaveis = o["alcancavel"]
     primeiro = _primeiro(o)
@@ -463,9 +529,9 @@ def frase_opcao(o: dict, avisar_tabela: bool = True) -> str:
     return texto
 
 
-def responder(nome_linha: str, lat: float, lon: float) -> str:
+def responder(nome_linha: str, lat: float, lon: float, sentido: str | None = None) -> str:
     try:
-        r = consultar(nome_linha, lat, lon)
+        r = consultar(nome_linha, lat, lon, casa=_casa(), sentido=sentido)
     except MoovitIndisponivel:
         return "Não consegui falar com o Moovit agora pra ver o ônibus."
     if not r["linhas"]:
@@ -473,6 +539,10 @@ def responder(nome_linha: str, lat: float, lon: float) -> str:
     if not r["opcoes"]:
         return f"O {', '.join(r['linhas'])} passa perto de você, mas o Moovit não tem nenhuma previsão agora."
     opcoes = r["opcoes"][:2]
+    for o in opcoes:
+        # "pra casa" só faz sentido dito quando ele está longe de casa e
+        # não pediu um sentido específico.
+        o["rotulo_casa"] = r["longe_de_casa"] and not sentido and o.get("pra_casa")
     tudo_tabela = not any(_primeiro(o)["tempo_real"] for o in opcoes)
     texto = " ".join(frase_opcao(o, avisar_tabela=not tudo_tabela) for o in opcoes)
     if tudo_tabela:
@@ -499,6 +569,13 @@ _LINHA = re.compile(
     re.IGNORECASE,
 )
 _ONIBUS = re.compile(r"\b([oô]nibus|bus[aã]o|circular)\b", re.IGNORECASE)
+_SENTIDO = re.compile(r"\bsentido\s+(?:d[oa]s?\s+)?(.+?)\s*[?.!]*$", re.IGNORECASE)
+
+
+def sentido_pedido(texto: str) -> str | None:
+    """"…circular 4 sentido Largo do Taboão?" → "Largo do Taboão"."""
+    m = _SENTIDO.search(texto)
+    return m.group(1).strip() if m else None
 
 
 def linha_pedida(texto: str) -> str | None:
@@ -534,4 +611,4 @@ def responder_pergunta(texto: str, lat: float | None = None, lon: float | None =
         if casa is None:
             return "Não sei onde você está: o celular não mandou a localização e não tenho a de casa configurada."
         lat, lon = casa
-    return responder(nome, lat, lon)
+    return responder(nome, lat, lon, sentido_pedido(texto))
