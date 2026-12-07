@@ -389,6 +389,8 @@ logoutButton.addEventListener("click", () => {
 // (onibus.linha_pedida): pegar a localização à toa não faz mal, e quem
 // decide se é mesmo pergunta de ônibus é o servidor.
 const PARECE_ONIBUS = /[oô]nibus|bus[aã]o|circular|linha\s+\d|\bc\s?\d{1,2}\b/i;
+// Mesma coisa pros lembretes de lugar (lugares.py).
+const PARECE_LUGAR = /perto|pr[oó]ximo|passar|lugar|local|onde\s+(eu\s+)?(estou|t[oô])/i;
 
 function pegarLocalizacao() {
   if (!navigator.geolocation) return Promise.resolve(null);
@@ -413,7 +415,7 @@ async function sendMessage(text, { falarResposta = false } = {}) {
 
   try {
     const corpo = { message: text };
-    if (PARECE_ONIBUS.test(text)) {
+    if (PARECE_ONIBUS.test(text) || PARECE_LUGAR.test(text)) {
       setState("executando", "pegando sua localização...");
       Object.assign(corpo, (await pegarLocalizacao()) || {});
     }

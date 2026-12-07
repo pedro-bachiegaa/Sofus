@@ -40,3 +40,8 @@ certs/
 # Chave de serviço do Firebase (financas.py) — dá acesso total ao
 # Firestore do app Nexo, nunca versionar.
 secrets/
+
+# Ponte do WhatsApp (whatsapp/) — dependências baixadas pelo npm.
+whatsapp/node_modules/
+# Nomes dos contatos observados — informação pessoal, fica só nas máquinas.
+whatsapp/contatos.json

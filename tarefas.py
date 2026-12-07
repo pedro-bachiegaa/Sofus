@@ -263,7 +263,7 @@ OPEN_SALA_FUTURO_TOOL = {
             "properties": {
                 "nome": {
                     "type": "string",
-                    "description": "Nome da pessoa cujo login usar (opcional), ex: 'Pedro', 'Bia'.",
+                    "description": "Nome da pessoa cujo login usar (opcional), ex: 'Pedro', 'Eduarda'.",
                 },
                 "verificar": {
                     "type": "boolean",
@@ -436,7 +436,7 @@ def open_sala_futuro(
 
 
 # Login de cada pessoa pro Sala do Futuro (RA/Dígito/Senha), um .txt por
-# pessoa dentro de logins/ — ex: logins/Pedro.txt, logins/Bia.txt. O Sofos
+# pessoa dentro de logins/ — ex: logins/Pedro.txt, logins/Eduarda.txt. O Sofos
 # só LÊ e MOSTRA (além de pré-preencher a página, ver app.py desse projeto)
 # — não digita nada sozinho via clique na tela (mais confiável, sem risco
 # de digitar na janela errada se o foco não estiver no navegador).

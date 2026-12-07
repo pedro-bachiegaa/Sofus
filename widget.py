@@ -112,6 +112,7 @@ from vingadores import (
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
 import onibus
 import onibus_aviso
+import lugares
 from tasks import (
     eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
@@ -853,13 +854,8 @@ class JanelaFlutuante:
         # da escuta contínua) — a capivara fica "ouvindo" até lá, inclusive
         # depois que termina de falar o "Estou ouvindo." ou uma pergunta.
         self._ouvindo_ate = 0.0
-        # _tarefa_em_andamento (setado em _desabilitar_botoes/limpo em
-        # _habilitar_botoes) e _em_mencao_pendencia (guard contra recursão
-        # infinita: _mostrar chama _talvez_anexar_mencao_pendencia, que
-        # pode chamar _mostrar de novo pra falar a própria menção) —
-        # ver rotina.py / _talvez_anexar_mencao_pendencia.
+        # Setado em _desabilitar_botoes, limpo em _habilitar_botoes.
         self._tarefa_em_andamento = False
-        self._em_mencao_pendencia = False
         # Sinaliza a _loop_escuta_continua pra parar (checado entre um
         # ciclo e outro) — ver fechar(), que espera a thread notar e sair
         # ANTES de destruir a janela/derrubar o processo. Sem isso, visto
@@ -1287,6 +1283,11 @@ class JanelaFlutuante:
                 self._mostrar("aviso", f"Sofos: {permissions.cancelar_pendente()}\n\n")
                 self._atualizar_status("Pronto.")
                 return
+
+        # ── Caso 1c-bis: Lembretes de lugar (lugares.py) ──
+        if lugares.eh_assunto(texto):
+            threading.Thread(target=self._executar_lugares, args=(texto,), daemon=True).start()
+            return
 
         # ── Caso 1d: Resposta a pendência de rotina (rotina.py) ──
         if self._tratar_resposta_pendencia_rotina(texto):
@@ -1994,6 +1995,10 @@ class JanelaFlutuante:
                 self._mostrar("aviso", f"Sofos: {permissions.cancelar_pendente()}\n\n")
                 self._atualizar_status("Pronto.")
                 return
+
+        if lugares.eh_assunto(texto):
+            self._executar_lugares(texto)
+            return
 
         if self._tratar_resposta_pendencia_rotina(texto):
             return
@@ -2865,6 +2870,21 @@ class JanelaFlutuante:
         finally:
             self._habilitar_botoes()
 
+    def _executar_lugares(self, texto: str):
+        self._desabilitar_botoes()
+        try:
+            resultado = lugares.responder(texto)
+            self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
+            self._atualizar_status("Pronto.")
+            if VOZ_ATIVADA:
+                import voz
+                voz.falar(resultado, resumir=False)
+        except Exception as e:
+            self._mostrar("erro", f"Erro no lembrete de lugar: {e}\n\n")
+            self._atualizar_status("Erro no lembrete de lugar.")
+        finally:
+            self._habilitar_botoes()
+
     def _notificar_onibus(self, titulo: str, texto: str):
         """Aviso de ônibus pedido pelo widget (onibus_aviso.py) — chega da
         thread que acompanha o ônibus: mostra, fala e acende o "!" da
@@ -3329,6 +3349,17 @@ class JanelaFlutuante:
                     self._mostrar("destaque", f"Você (mobile): {msg['content']}\n")
                 else:
                     self._mostrar("normal", f"Sofos (mobile): {msg['content']}\n\n")
+                    self._talvez_falar_aviso(msg["content"])
+
+    def _talvez_falar_aviso(self, texto: str):
+        """Aviso de WhatsApp (whatsapp/index.js) ou de lugar (lugares.py)
+        gravado pelo servidor: além de mostrar, fala."""
+        if not texto.startswith(("💬", "📍")):
+            return
+        self.estado.definir_se_livre(Estado.ALERT)
+        if VOZ_ATIVADA:
+            import voz
+            voz.falar(texto.lstrip("💬📍 ").replace("WhatsApp\n\n", ""), resumir=False)
 
     def _checar_lembretes(self):
         """Roda em background a partir do __init__: a cada
@@ -3387,38 +3418,6 @@ class JanelaFlutuante:
                 self._js_call("sofosAddMessage", quem, corpo)
             if quem == "sofos" and _NAO_ENTENDI.search(corpo):
                 self.estado.definir(Estado.CONFUSED)  # capivara da interrogação
-        self._talvez_anexar_mencao_pendencia(estilo, texto)
-
-    def _talvez_anexar_mencao_pendencia(self, estilo: str, texto: str):
-        """Anexa no máximo uma menção espontânea de pendência de rotina
-        (rotina.py) depois de uma resposta final de verdade — nunca no
-        meio de uma tarefa, nunca em sub-status ("  → ..."), nunca no
-        eco "Você: ...", e nunca nas linhas retransmitidas do celular
-        ("Sofos (mobile): ...", ver _observar_chat_mobile) — essas já
-        passaram pela mesma menção do lado do llm_client.py; incluir
-        aqui de novo duplicaria. Por isso o filtro é startswith("Sofos: ")
-        literal, não o regex _PREFIXO_SOFOS (que também casa "Sofos
-        (mobile): ...")."""
-        if self._em_mencao_pendencia or self._tarefa_em_andamento:
-            return
-        if estilo not in ("sucesso", "aviso", "normal", "erro"):
-            return
-        if not texto.startswith("Sofos: "):
-            return
-        try:
-            mencao = rotina.talvez_mencao_pendencia()
-        except Exception:
-            mencao = None
-        if not mencao:
-            return
-        self._em_mencao_pendencia = True
-        try:
-            self._mostrar(estilo, f"Sofos: {mencao}\n\n")
-            if VOZ_ATIVADA:
-                import voz
-                voz.falar(mencao)
-        finally:
-            self._em_mencao_pendencia = False
 
     def _atualizar_status(self, texto: str):
         self._print_console(f"[status] {texto}")

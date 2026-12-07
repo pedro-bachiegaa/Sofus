@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+import lugares
 import rotina
 import tarefas_avisos
 from agenda import sincronizar_lembretes_agenda
@@ -56,6 +57,7 @@ _CHECAGENS = (
     ("tasks", checar_tasks_e_executar),
     ("tarefas_avisos", tarefas_avisos.checar_e_avisar),
     ("rotina", rotina.reconciliar_hoje),
+    ("lugares", lugares.checar),
     ("backup", _backup_diario),
 )
 

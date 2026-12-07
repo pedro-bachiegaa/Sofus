@@ -24,7 +24,7 @@ function Log($msg) {
 # Lê direto do registro: processo iniciado antes de um setx herda o
 # ambiente antigo, e foi isso que fez o widget criar um sofos.db vazio
 # local em 2026-10-03.
-foreach ($nome in 'SOFOS_DB_PATH', 'SOFOS_WEBCAM_REMOTO_URL', 'SOFOS_WEBCAM_PROXY_TOKEN', 'SOFOS_SERVIDOR_PRINCIPAL', 'SOFOS_SERIAL_PORT') {
+foreach ($nome in 'SOFOS_DB_PATH', 'SOFOS_WEBCAM_REMOTO_URL', 'SOFOS_WEBCAM_PROXY_TOKEN', 'SOFOS_SERVIDOR_PRINCIPAL', 'SOFOS_SERIAL_PORT', 'SOFOS_ICLOUD_EMAIL', 'SOFOS_ICLOUD_APARELHO') {
     $valor = [Environment]::GetEnvironmentVariable($nome, 'User')
     if ($valor) { Set-Item "env:$nome" $valor }
 }

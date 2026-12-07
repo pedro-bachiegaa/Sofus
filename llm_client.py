@@ -80,6 +80,7 @@ from vingadores import (
 from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
 import onibus
 import onibus_aviso
+import lugares
 from tasks import (
     eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
@@ -443,21 +444,8 @@ def stream_reply(
 ) -> Iterator[tuple[str, str]]:
     """Yields (kind, value) pairs: ("text", chunk) or ("status", tool_name).
     `localizacao` (lat, lon) vem do celular só quando a pergunta parece ser
-    de ônibus (ver static/mobile/main.js)."""
+    de ônibus ou de lugar (ver static/mobile/main.js)."""
     yield from _stream_reply_impl(user_message, localizacao)
-    # Menção de pendência de rotina (rotina.py) — só DEPOIS da resposta
-    # real estar completa, nunca antes (diferente da saudação acima):
-    # "responde minha pergunta primeiro, pendência depois" é pedido
-    # explícito do Pedro. Ponto único, funciona igual não importa qual
-    # branch abaixo respondeu de verdade — sem precisar tocar em cada
-    # um dos ~30 returns internos de _stream_reply_impl.
-    try:
-        mencao = rotina.talvez_mencao_pendencia()
-    except Exception:
-        mencao = None
-    if mencao:
-        yield ("text", "\n\n" + mencao)
-        save_message("assistant", mencao)
 
 
 def _stream_reply_impl(
@@ -502,6 +490,15 @@ def _stream_reply_impl(
             yield ("text", resultado)
             save_message("assistant", resultado)
             return
+
+    # "quando eu estiver perto do mercado, me lembre de X" e afins
+    # (lugares.py) — cedo, senão o "me lembre de" vira lembrete comum.
+    resposta_lugar = lugares.responder(user_message, *(localizacao or (None, None)))
+    if resposta_lugar is not None:
+        full_reply_parts.append(resposta_lugar)
+        yield ("text", resposta_lugar)
+        save_message("assistant", resposta_lugar)
+        return
 
     # Resposta a uma pendência de rotina em aberto (rotina.py) — "não fui",
     # "meu pai me buscou", "sim"... Checado logo depois do Permission
