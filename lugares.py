@@ -197,7 +197,8 @@ _ultima_consulta_icloud = 0.0
 def checar() -> None:
     """Chamado pelo relogio.py. Sem lembrete ativo, nem consulta o iCloud."""
     global _ultima_consulta_icloud
-    ativos = _ativos()
+    # criado_em no futuro = lembrete agendado, ainda não vale.
+    ativos = [l for l in _ativos() if l["criado_em"] <= time.time()]
     if not ativos:
         return
     if time.time() - _ultima_consulta_icloud >= INTERVALO_ICLOUD:
@@ -207,6 +208,8 @@ def checar() -> None:
     if posicao is None:
         return
     for l in ativos:
-        if any(onibus.distancia_metros(*posicao, *p) <= RAIO for p in json.loads(l["pontos"])):
+        # Ponto é [lat, lon] ou [lat, lon, raio] (lugar colado em casa pede raio menor).
+        if any(onibus.distancia_metros(*posicao, *p[:2]) <= (p[2] if len(p) > 2 else RAIO)
+               for p in json.loads(l["pontos"])):
             _marcar_feito([l["id"]])
             _notificar(f"📍 Você está perto de {l['lugar']}: lembre de {l['coisa']}.")

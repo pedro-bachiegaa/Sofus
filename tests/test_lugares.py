@@ -1,5 +1,6 @@
 from tests import _env  # noqa: F401 — precisa vir antes de qualquer import do Sofos
 
+import time
 import unittest
 from unittest import mock
 
@@ -55,6 +56,25 @@ class LembreteTest(unittest.TestCase):
             notificar.assert_not_called()
             with mock.patch.object(localizacao, "ultima", return_value=(-23.6005, -46.7800)):
                 lugares.checar()
+                lugares.checar()
+            notificar.assert_called_once()
+
+    def test_agendado_e_raio_proprio(self):
+        conn = lugares._conn()
+        conn.execute("INSERT INTO lembretes_lugar (lugar, coisa, pontos, criado_em) VALUES "
+                     "('papelaria', 'comprar papel', '[[-23.6, -46.78, 100]]', ?)", (time.time() + 3600,))
+        conn.commit()
+        conn.close()
+        with mock.patch.object(lugares, "_notificar") as notificar, \
+                mock.patch.object(localizacao, "atualizar_pelo_icloud", return_value=False), \
+                mock.patch.object(localizacao, "ultima", return_value=(-23.6, -46.78)) as ultima:
+            lugares.checar()
+            notificar.assert_not_called()
+            with mock.patch.object(lugares.time, "time", return_value=time.time() + 7200):
+                ultima.return_value = (-23.6018, -46.78)  # ~200 m: fora do raio de 100
+                lugares.checar()
+                notificar.assert_not_called()
+                ultima.return_value = (-23.6, -46.78)
                 lugares.checar()
             notificar.assert_called_once()
 
