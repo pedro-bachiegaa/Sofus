@@ -130,7 +130,9 @@ def _escolher_banco_base(horario: datetime, ultima_interacao: datetime | None) -
     if dia_semana == 0 and random.random() < _CHANCE_DIA_SEMANA_ESPECIAL:
         return "dia_semana", dados.SAUDACOES_SEGUNDA
     if dia_semana >= 4 and random.random() < _CHANCE_DIA_SEMANA_ESPECIAL:
-        return "dia_semana", dados.SAUDACOES_SEXTA_FDS
+        # Só as frases do dia de hoje — o banco inteiro dizia "Sábado" no domingo.
+        dia = ("sexta", "sabado", "domingo")[dia_semana - 4]
+        return "dia_semana", {dia: dados.SAUDACOES_SEXTA_FDS[dia]}
 
     return _bucket_horario(horario)
 
