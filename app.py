@@ -250,7 +250,9 @@ def notificar(request: NotificarRequest, _: None = Depends(require_auth)) -> dic
     texto = request.texto.strip()
     save_message("assistant", f"{titulo}\n\n{texto}" if texto else titulo)
     corpo = texto if len(texto) <= 180 else texto[:177].rstrip() + "..."
-    enviar_push(titulo, corpo)
+    # Aviso de WhatsApp não vai como push: a própria mensagem já toca no celular.
+    if not titulo.startswith("💬"):
+        enviar_push(titulo, corpo)
     return {"status": "ok"}
 
 
