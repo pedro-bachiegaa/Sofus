@@ -15,9 +15,25 @@
 #     Tarefa SofosCertificado: roda renovar_certificado.ps1 todo domingo
 #     (ou assim que o PC ligar, se estava desligado na hora).
 
-param([switch]$Notebook, [switch]$Certificado)
+param([switch]$Notebook, [switch]$Certificado, [switch]$Widget)
 
 $ErrorActionPreference = 'Stop'
+
+if ($Widget) {
+    # Tarefa SofosWidget: abre o widget (janela desktop) ao fazer logon, sem
+    # janela de console. Sessão interativa — precisa de tela e microfone.
+    $script = Join-Path $PSScriptRoot 'iniciar_widget.ps1'
+    $acaoW = New-ScheduledTaskAction -Execute 'conhost.exe' `
+        -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+    $usuarioW = "$env:USERDOMAIN\$env:USERNAME"
+    $quemW = New-ScheduledTaskPrincipal -UserId $usuarioW -LogonType Interactive -RunLevel Limited
+    $cfgW = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName 'SofosWidget' -Action $acaoW -Principal $quemW -Settings $cfgW `
+        -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $usuarioW) -Force | Out-Null
+    Write-Host "Tarefa SofosWidget registrada (abre ao fazer logon). Log: $env:LOCALAPPDATA\Sofos\widget.log"
+    return
+}
 
 if ($Certificado) {
     $script = Join-Path $PSScriptRoot 'renovar_certificado.ps1'

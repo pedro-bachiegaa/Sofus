@@ -25,6 +25,9 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 # certa mesmo com erro de fala/digitação, sem penalizar um "bom dia"
 # comum. Chave gratuita em console.groq.com/keys.
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+# Chaves reserva (separadas por vírgula): só entram quando a principal bate
+# no limite de uso ou é recusada — ver groq_chaves.py.
+GROQ_API_KEYS_EXTRA = os.getenv("GROQ_API_KEYS_EXTRA", "")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 DB_PATH = os.getenv("SOFOS_DB_PATH", str(BASE_DIR / "sofos.db"))
 TTS_VOICE = os.getenv("SOFOS_TTS_VOICE", "pt-BR-AntonioNeural")
@@ -62,13 +65,29 @@ SOFOS_FILES_ROOT = Path(os.getenv("SOFOS_FILES_ROOT", str(BASE_DIR.parent.parent
 # downloads) without widening the sandbox to the whole user profile.
 SOFOS_DOWNLOADS_ROOT = Path(os.getenv("SOFOS_DOWNLOADS_ROOT", str(Path.home() / "Downloads")))
 
+# A pasta "Vídeos"/"Imagens" que o Explorer abre pode estar redirecionada pro
+# OneDrive (é o caso do PC): quem sabe o caminho real é o registro, não
+# Path.home() / "Videos", que existe mas ninguém abre.
+def _pasta_do_windows(chave: str, padrao: str) -> str:
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as pastas:
+            return os.path.expandvars(winreg.QueryValueEx(pastas, chave)[0])
+    except (ImportError, OSError):
+        return str(Path.home() / padrao)
+
+
 # Pasta base pra downloads.py (baixar vídeo por URL via yt-dlp) — cada site
 # ganha uma subpasta dentro dela (ex: Videos/Instagram, Videos/YouTube).
-SOFOS_VIDEOS_ROOT = Path(os.getenv("SOFOS_VIDEOS_ROOT", str(Path.home() / "Videos")))
+SOFOS_VIDEOS_ROOT = Path(os.getenv("SOFOS_VIDEOS_ROOT") or _pasta_do_windows("My Video", "Videos"))
 
 # Mesma ideia, mas pra galeria.py (baixar fotos/galeria via gallery-dl) —
 # ex: Pictures/Instagram, Pictures/X.
-SOFOS_IMAGES_ROOT = Path(os.getenv("SOFOS_IMAGES_ROOT", str(Path.home() / "Pictures")))
+SOFOS_IMAGES_ROOT = Path(os.getenv("SOFOS_IMAGES_ROOT") or _pasta_do_windows("My Pictures", "Pictures"))
 
 # Navegador de onde galeria.py pega os cookies pra sites que exigem login
 # (Instagram exige desde 2023, até em perfil público) — precisa estar

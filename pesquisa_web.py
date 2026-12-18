@@ -17,6 +17,7 @@ import re
 
 import requests
 
+import groq_chaves
 from config import GROQ_API_KEY
 from formatacao import sem_markdown
 
@@ -85,9 +86,9 @@ _OUTRO_MODELO = {"openai/gpt-oss-20b": "openai/gpt-oss-120b", "openai/gpt-oss-12
 
 
 def _pesquisar(modelo: str, pedido: str) -> requests.Response:
-    return requests.post(
+    return groq_chaves.post(
         _CHAT_URL,
-        headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+        headers={"Content-Type": "application/json"},
         json={
             "model": modelo,
             "messages": [

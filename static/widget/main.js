@@ -122,6 +122,12 @@ function setMuted(mudo) {
   micBtn.title = mudo ? 'Microfone mutado — clique pra reativar' : 'Sofos ouvindo — diga "Sofos" — clique pra mutar';
 }
 
+// Com a escuta contínua desligada o botão é push-to-talk (widget.py
+// _ouvir_uma_vez): cada clique grava um pedido.
+function setPushToTalk() {
+  micBtn.title = 'Clique e fale o pedido';
+}
+
 // Volume do microfone ao vivo (0..1) — ver .icon-btn.mic no style.css.
 function setNivelMic(nivel) {
   micBtn.style.setProperty('--nivel', nivel);
@@ -135,6 +141,10 @@ window.sofosAddHistory = addHistory;
 window.sofosClear = clearAll;
 window.sofosSetBusy = setBusy;
 window.sofosSetMuted = setMuted;
+window.sofosSetPushToTalk = setPushToTalk;
+// Transcrição ao vivo do push-to-talk: o texto aparece na própria caixa
+// enquanto a pessoa fala (widget.py _ouvir_uma_vez); "" limpa no fim.
+window.sofosSetParcial = (texto) => { input.value = texto; };
 window.sofosSetNivelMic = setNivelMic;
 window.sofosStartAmp = startAmp;
 window.sofosStopAmp = stopAmp;

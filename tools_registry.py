@@ -50,6 +50,7 @@ from alarme import (
 )
 from arduino import CONSULTAR_SENSOR_MOVIMENTO_TOOL, consultar_sensor_movimento
 from matematica import RESOLVER_MATEMATICA_TOOL, resolver_problema_matematica_camera
+from codigo import INVESTIGAR_CODIGO_TOOL, investigar_codigo
 from correio import ENVIAR_ARQUIVO_EMAIL_TOOL, enviar_arquivo_email
 from files import (
     BUSCAR_ARQUIVO_TOOL,
@@ -262,6 +263,7 @@ REGISTRO: dict[str, Tool] = {
     "learn_from_wikipedia": Tool(LEARN_WIKIPEDIA_TOOL, learn_from_wikipedia),
     "learn_topic_deeply": Tool(LEARN_TOPIC_DEEPLY_TOOL, learn_topic_deeply),
     "search_knowledge": Tool(SEARCH_KNOWLEDGE_TOOL, search_knowledge),
+    "investigar_codigo": Tool(INVESTIGAR_CODIGO_TOOL, investigar_codigo),
     "list_files": Tool(LIST_FILES_TOOL, list_files),
     "read_file": Tool(READ_FILE_TOOL, read_file),
     "open_path": Tool(OPEN_PATH_TOOL, open_path),

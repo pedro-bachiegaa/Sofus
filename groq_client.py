@@ -32,6 +32,8 @@ import time
 
 import requests
 
+import codigo
+import groq_chaves
 import pesquisa_web
 import tools_registry
 from config import GROQ_API_KEY, GROQ_MODEL
@@ -86,9 +88,9 @@ ESPERA_MAXIMA_LIMITE = 12.0  # s — acima disso, desiste e deixa cair pro Ollam
 
 def _postar(corpo: dict) -> requests.Response:
     try:
-        return requests.post(
+        return groq_chaves.post(
             _CHAT_URL,
-            headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+            headers={"Content-Type": "application/json"},
             json=corpo,
             timeout=20,
         )
@@ -148,6 +150,8 @@ def responder_com_ferramentas(mensagens: list[dict]) -> str:
     # pergunta — guarda a frase original pra ela ver também.
     ultima_do_usuario = next((m["content"] for m in reversed(mensagens) if m.get("role") == "user"), "")
     pesquisa_web.definir_pergunta_original(ultima_do_usuario)
+    if codigo.eh_pergunta_sobre_codigo(ultima_do_usuario):
+        return tools_registry.executar_ferramenta("investigar_codigo", {"pergunta": ultima_do_usuario})
 
     corpo = {
         "model": GROQ_MODEL,

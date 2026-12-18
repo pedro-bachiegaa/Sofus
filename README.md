@@ -270,6 +270,66 @@ corromper o banco no meio de uma escrita).
    algum dia alguma ação precisar de privilégio de admin, isole ela via
    Agendador de Tarefas do Windows em vez de elevar o app inteiro.
 
+## Widget no notebook servidor (2026-11-02) — pendente de levar pro PC principal
+
+Com o PC principal fora do ar, o widget passou a rodar também no notebook
+servidor. Tudo abaixo foi feito lá; quando o PC principal voltar, dá pra
+trazer o que for útil.
+
+**No código (vale pras duas máquinas):**
+- **Push-to-talk com transcrição ao vivo.** Com `SOFOS_ESCUTA_CONTINUA=false`
+  (já no `.env`), o botão do mic grava um pedido por clique, sem palavra de
+  ativação, e o texto aparece na caixa enquanto se fala (`widget.py`
+  `_ouvir_uma_vez`, `voz.py` `ouvir_ao_vivo`). A transcrição ao vivo usa um
+  Whisper menor (`VOZ_MODELO_VIVO`, padrão `base`) e o texto final sai dele
+  também; `VOZ_FINAL_PRECISA=true` refaz o final com o modelo principal
+  (melhor, mais lento). Pra voltar à escuta contínua: `SOFOS_ESCUTA_CONTINUA=true`.
+- **Microfone padrão ausente.** Se o Windows não tem microfone padrão de
+  gravação (`Error querying device -1`), `voz.py` escolhe um sozinho.
+  `SOFOS_MIC_DEVICE` (trecho do nome) força um específico.
+- `autostart\iniciar_widget.ps1` + `instalar_autostart.ps1 -Widget`: abre o
+  widget ao fazer logon, sem janela de console, com variáveis por máquina.
+
+**Só no notebook (não copiar às cegas):**
+- Variáveis em `iniciar_widget.ps1`: `SOFOS_MIC_DEVICE=Redragon`,
+  `VOZ_LIMIAR_SILENCIO=120` (o headset sai baixo; o padrão é 500),
+  `PYTHONUTF8=1`, e o Arduino suspenso (`SOFOS_SERIAL_PORT` removida só do
+  widget).
+- `SOFOS_SERIAL_PORT=COM3` foi **removida** da variável de usuário do
+  notebook (o sensor PIR está no PC principal). Pra religar lá:
+  `setx SOFOS_SERIAL_PORT COM3` e reiniciar o servidor.
+- `SOFOS_WEBCAM_REMOTO_URL` foi **removida** do notebook: a webcam USB agora
+  está plugada nele. Valor antigo (câmera no PC principal):
+  `https://desktop-skqgraa.tail370c7b.ts.net:8000`. Quando a câmera voltar
+  pro PC principal, `setx SOFOS_WEBCAM_REMOTO_URL <esse valor>` no notebook
+  e reiniciar o servidor.
+- O widget roda de `C:\SofosData\app` (cópia fora do OneDrive), como o
+  servidor; arquivo alterado no OneDrive precisa ser copiado pra lá.
+- O Windows do notebook não tinha o **Visual C++ Redistributable**:
+  `ctranslate2` (Whisper) e `onnxruntime` (voz Piper) não carregavam.
+  Instalado com `winget install Microsoft.VCRedist.2015+.x64`. Numa máquina
+  nova com esses erros de DLL, é isso.
+- Sem Ollama no notebook: o modelo de conversa é o Groq (`GROQ_API_KEY`).
+- **Visão e clique na tela via Groq** (`vision.py`, `clique.py`): com
+  `GROQ_API_KEY`, "ver tela" e "clica em..." mandam a captura pro modelo
+  `qwen/qwen3.8-27b` (o `moondream` local não aponta pixel). O clique passa
+  pelo Permission Manager (`computer.mouse`, CONFIRMAR): só captura e clica
+  depois do "sim". `VISAO_NUVEM=false` volta pro Ollama.
+  Pra achar o que clicar, o `clique.py` tenta primeiro a **acessibilidade do
+  Windows** (UI Automation, `ferramentas\uia_elementos.ps1`: nome e posição
+  exata de botões/itens, ~2 s) e só então a visão, que antes de clicar
+  confere o ponto num recorte (`vision.confirmar_elemento_em`) — o Qwen
+  apontando pixel na tela inteira errou ~200 px em média (medido).
+
+**Atualização (2026-12-09):** o PC principal voltou, mas o notebook
+continua sendo o **servidor**; o widget volta a abrir só no PC principal.
+No notebook a tarefa `SofosWidget` ficou **desativada** (reserva): pra usar
+o widget lá numa emergência, `Enable-ScheduledTask SofosWidget` e
+`Start-ScheduledTask SofosWidget`. O Steam saiu da inicialização do
+notebook, o plano de energia ficou em Alto desempenho (sem suspender na
+tomada) e `%TEMP%` foi limpo. Na inicialização restam OneDrive, Tailscale,
+Sofos WhatsApp e o servidor.
+
 ## Estudar um assunto (base de conhecimento)
 
 Peça algo como "estude sobre [assunto]" e o Sofos busca o artigo da

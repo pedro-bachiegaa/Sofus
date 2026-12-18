@@ -55,6 +55,34 @@ def _log(texto: str = "") -> None:
     except UnicodeEncodeError:
         print(texto.encode("ascii", errors="replace").decode("ascii"))
 
+
+def _escolher_microfone_se_faltar_padrao() -> None:
+    """Windows sem microfone padrão de gravação (visto no notebook servidor:
+    "Error querying device -1") — escolhe um que exista em vez de falhar.
+    Só age nesse caso: com padrão definido não muda nada. Dá pra forçar um
+    com SOFOS_MIC_DEVICE (trecho do nome, ex: "Microfone")."""
+    try:
+        forcado = os.getenv("SOFOS_MIC_DEVICE", "").strip().lower()
+        if not forcado:
+            sd.query_devices(kind="input")  # levanta se não há padrão
+            return
+    except Exception:
+        forcado = ""
+    try:
+        entradas = [(i, d["name"]) for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]
+        escolhida = next((i for i, n in entradas if forcado and forcado in n.lower()), None)
+        if escolhida is None:
+            escolhida = next((i for i, n in entradas if "microfone" in n.lower() or "microphone" in n.lower()), None)
+        if escolhida is None and entradas:
+            escolhida = entradas[0][0]
+        if escolhida is not None:
+            sd.default.device = (escolhida, sd.default.device[1])
+    except Exception as exc:
+        print(f"[voz] não consegui escolher um microfone: {exc}")
+
+
+_escolher_microfone_se_faltar_padrao()
+
 # ── Configurações ─────────────────────────────────────────
 
 # Tamanho do modelo Whisper:
@@ -138,6 +166,45 @@ def _obter_modelo():
         _log("  ✓ Whisper carregado e pronto!")
 
     return _modelo_whisper
+
+
+# Modelo MENOR só pra transcrição ao vivo (ouvir_ao_vivo): o "small" leva
+# vários segundos por passada numa CPU sem GPU e o texto aparecia de uma
+# vez só no fim. O "base" acompanha a fala. VOZ_MODELO_VIVO=small volta pro
+# mesmo modelo (mais preciso, mais lento); VOZ_FINAL_PRECISA=true refaz o
+# texto final com o modelo principal (melhor, mas espera mais no fim).
+MODELO_VIVO_TAMANHO = os.getenv("VOZ_MODELO_VIVO", "base")
+FINAL_PRECISA = os.getenv("VOZ_FINAL_PRECISA", "false").lower() == "true"
+_modelo_vivo = None
+_modelo_vivo_lock = threading.Lock()
+
+
+def _obter_modelo_vivo():
+    global _modelo_vivo
+    with _modelo_vivo_lock:
+        if _modelo_vivo is None:
+            if MODELO_VIVO_TAMANHO == WHISPER_TAMANHO:
+                _modelo_vivo = _obter_modelo()
+            else:
+                from faster_whisper import WhisperModel
+                _log(f"  → Carregando Whisper '{MODELO_VIVO_TAMANHO}' (transcrição ao vivo)...")
+                _modelo_vivo = WhisperModel(MODELO_VIVO_TAMANHO, device="cpu", compute_type="int8")
+                _log("  ✓ Whisper ao vivo pronto!")
+    return _modelo_vivo
+
+
+def precarregar_vivo() -> None:
+    """Carrega o modelo da transcrição ao vivo em segundo plano (na primeira
+    vez também baixa), pra o primeiro clique no microfone não esperar."""
+    threading.Thread(target=_obter_modelo_vivo, daemon=True, name="whisper-vivo").start()
+
+
+def _transcrever_vivo(audio: np.ndarray) -> str:
+    segmentos, _ = _obter_modelo_vivo().transcribe(
+        audio.astype(np.float32, copy=False), language="pt", beam_size=1,
+        condition_on_previous_text=False, temperature=0.0,
+    )
+    return " ".join(s.text for s in segmentos).strip()
 
 
 # ── Funções de entrada (STT) ──────────────────────────────
@@ -325,6 +392,78 @@ def ouvir_continuo(espera_maxima: float = 6.0, duracao_maxima: float = None) -> 
     if not houve_fala:
         return ""
     return transcrever(audio)
+
+
+def ouvir_ao_vivo(ao_parcial, espera_maxima: float = 8.0) -> str:
+    """Push-to-talk com transcrição ao vivo: enquanto a pessoa fala, uma
+    thread transcreve (modo rápido) tudo que já foi gravado e chama
+    `ao_parcial(texto)` — a interface mostra o texto aparecendo. A gravação
+    ainda termina no silêncio (mesmas regras de _ler_ate_silencio), e o
+    texto FINAL sai de uma transcrição normal do áudio inteiro, mais
+    precisa que as parciais. Devolve "" se ninguém falou em `espera_maxima`."""
+    duracao_chunk = 0.25
+    tamanho_chunk = int(TAXA_AMOSTRAGEM * duracao_chunk)
+    chunks_silencio_max = max(1, round(DURACAO_SILENCIO / duracao_chunk))
+    chunks_max = max(1, round(DURACAO_MAXIMA / duracao_chunk))
+    chunks_espera_max = max(1, round(espera_maxima / duracao_chunk))
+
+    frames = []
+    estado = {"fala": False}
+    parar = threading.Event()
+
+    def parciais():
+        feitos = 0
+        while not parar.is_set():
+            n = len(frames)
+            if estado["fala"] and n - feitos >= 2:  # >= 0,5s de áudio novo
+                audio = np.concatenate(frames[:n], axis=0).flatten().astype(np.float32) / 32768.0
+                try:
+                    texto = _transcrever_vivo(audio)
+                except Exception as exc:
+                    _log(f"[voz] parcial falhou: {exc}")
+                    return
+                feitos = n
+                if not parar.is_set() and texto:
+                    ao_parcial(texto)
+            else:
+                parar.wait(0.2)
+
+    _log("  🎤 Ouvindo ao vivo... (fale seu comando)")
+    thread = threading.Thread(target=parciais, daemon=True, name="voz-parciais")
+    chunks_silencio = 0
+    indice = 0
+    try:
+        with sd.InputStream(samplerate=TAXA_AMOSTRAGEM, channels=1, dtype="int16") as stream:
+            thread.start()
+            while indice < (chunks_max if estado["fala"] else chunks_espera_max):
+                chunk, _ = stream.read(tamanho_chunk)
+                frames.append(chunk)
+                indice += 1
+                rms = np.sqrt(np.mean(np.square(chunk.astype(np.float32))))
+                if rms >= LIMIAR_SILENCIO:
+                    estado["fala"] = True
+                    chunks_silencio = 0
+                elif estado["fala"]:
+                    chunks_silencio += 1
+                    if chunks_silencio >= chunks_silencio_max:
+                        break
+    finally:
+        parar.set()
+        if thread.is_alive():
+            thread.join(timeout=15)  # termina a parcial em andamento antes da final
+
+    audio = np.concatenate(frames, axis=0).flatten().astype(np.float32) / 32768.0
+    if not estado["fala"]:
+        # Pico de volume ouvido, pra ver se o problema é microfone mudo/baixo
+        # (pico perto de 0) ou limiar alto demais (VOZ_LIMIAR_SILENCIO).
+        pico = int(np.abs(audio).max() * 32768) if audio.size else 0
+        _log(f"  (nenhuma fala detectada — pico de volume {pico}, limiar {LIMIAR_SILENCIO}, microfone: {sd.query_devices(sd.default.device[0])['name']})")
+        return ""
+    if FINAL_PRECISA:
+        return transcrever(audio)
+    texto = _transcrever_vivo(audio)  # modelo rápido: sem espera no fim
+    _log(f"  ✓ Você disse: '{texto}'")
+    return texto
 
 
 @contextlib.contextmanager

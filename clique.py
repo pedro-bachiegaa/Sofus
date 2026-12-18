@@ -18,10 +18,12 @@
 #  Isso evita que o programa fique clicando descontrolado.
 # ============================================================
 
+import json
 import os
 import re
 import subprocess
 import time
+import unicodedata
 from pathlib import Path
 
 import pyautogui
@@ -102,24 +104,23 @@ def detectar_comando_clique(texto: str):
     if texto_lower.rstrip().endswith("?"):
         return None
 
-    for gatilho in GATILHOS_CLIQUE:
-        if gatilho in texto_lower:
-            # O gatilho precisa estar nos primeiros 20 caracteres para ser um comando direto
-            # Ex: "clica no YouTube" → gatilho "clica" está na posição 0 ✓
-            # Ex: "poderia abrir..." → já filtrado acima pelo prefixo
-            idx_gatilho = texto_lower.find(gatilho)
-
+    # Gatilhos mais longos primeiro e só como palavra inteira: senão "clicar"
+    # casava "clica" e sobrava "r no personalização" como alvo.
+    for gatilho in sorted(GATILHOS_CLIQUE, key=len, reverse=True):
+        achado = re.search(rf"\b{re.escape(gatilho)}\b", texto_lower)
+        if achado:
             # Pega tudo que vem depois da palavra gatilho
-            idx = idx_gatilho + len(gatilho)
-            alvo = texto[idx:].strip()
+            alvo = texto[achado.end():].strip()
 
             # Remove preposições do início ("no", "na", "o", "a", etc.)
             for prep in PREPOSICOES:
                 if alvo.lower().startswith(prep):
                     alvo = alvo[len(prep):].strip()
 
-            # Remove ponto de interrogação do final se sobrou
+            # Remove ponto de interrogação do final e pedidos de cortesia
+            # ("clica nas configurações para mim" → "configurações")
             alvo = alvo.rstrip("?").strip()
+            alvo = re.sub(r"\s+(para mim|pra mim|por favor|pfv|pf|agora)\s*$", "", alvo, flags=re.IGNORECASE).strip()
 
             return alvo if alvo else None
 
@@ -167,6 +168,159 @@ def _extrair_coordenadas(resposta: str, largura_tela: int, altura_tela: int):
 
 # ── Função principal de clique ────────────────────────────
 
+# ── Acessibilidade do Windows (UI Automation) ─────────────
+# Primeira opção pra achar o que clicar: o próprio Windows diz onde cada
+# botão/item está, com posição exata. Os modelos de visão testados (Qwen via
+# Groq, moondream) erravam metade dos alvos em tela real (erro médio de
+# ~200 px), e clicar errado já abriu o Brave pela barra de tarefas.
+
+_SCRIPT_UIA = Path(__file__).resolve().parent / "ferramentas" / "uia_elementos.ps1"
+_TIPOS_INTERATIVOS = {"Button", "ListItem", "MenuItem", "TabItem", "Hyperlink", "CheckBox",
+                      "RadioButton", "ComboBox", "Edit", "TreeItem", "SplitButton"}
+_PALAVRAS_SOLTAS = {"o", "a", "os", "as", "no", "na", "nos", "nas", "do", "da", "de", "botao", "icone", "aba"}
+
+
+# Como as pessoas chamam o ícone x como o Windows/o app chama o botão.
+_SINONIMOS = {
+    "engrenagem": ["configuracoes", "definicoes", "ajustes", "settings"],
+    "icone de configuracoes": ["configuracoes", "definicoes", "ajustes"],
+    "lupa": ["procurar", "pesquisar", "buscar", "search"],
+    "tres pontinhos": ["mais opcoes", "mais"],
+    "menu": ["menu", "abrir menu"],
+    "x": ["fechar", "close"],
+}
+
+
+def _normalizar(texto: str) -> str:
+    """minúsculas, sem acento e sem pontuação — 'Configurações' == 'configuracoes'."""
+    sem_acento = "".join(c for c in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9 ]+", " ", sem_acento.lower()).strip()
+
+
+def _elementos_acessiveis() -> list[dict]:
+    resultado = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_SCRIPT_UIA)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+    )
+    saida = resultado.stdout.strip()
+    if not saida:
+        return []
+    dados = json.loads(saida)
+    return [dados] if isinstance(dados, dict) else dados
+
+
+def _pontuar(alvo: str, nome: str) -> float:
+    """0 = não bate. Nome idêntico vale mais; depois começa-com, contém e
+    todas-as-palavras. Nome curto vale mais que nome comprido que só contém
+    o alvo (ex: 'Configurações do Code' > 'Configurações - 1 janela em execução')."""
+    if not alvo or not nome:
+        return 0.0
+    proporcao = len(alvo) / len(nome)
+    if nome == alvo:
+        return 100.0
+    if nome.startswith(alvo):
+        return 70.0 + 20.0 * proporcao
+    if alvo in nome:
+        return 50.0 + 20.0 * proporcao
+    palavras = [p for p in alvo.split() if p not in _PALAVRAS_SOLTAS]
+    if palavras and all(p in nome.split() for p in palavras):
+        return 30.0 + 20.0 * proporcao
+    return 0.0
+
+
+def _localizar_por_acessibilidade(descricao: str):
+    """(x, y, nome_do_elemento) do melhor elemento visível que bate com a
+    descrição, ou None. Já em pixels da tela — não precisa escalar."""
+    alvo = " ".join(p for p in _normalizar(descricao).split() if p not in _PALAVRAS_SOLTAS) or _normalizar(descricao)
+    alvos = [alvo, *_SINONIMOS.get(alvo, [])]
+    proprias = vision.retangulos_do_sofos()
+    candidatos = []
+    for el in _elementos_acessiveis():
+        if not el.get("ativo", True):
+            continue
+        # Nunca clica em algo da própria janela do Sofos (o comando que ele
+        # acabou de receber aparece escrito lá).
+        if any(e <= el["x"] <= d and t <= el["y"] <= b for e, t, d, b in proprias):
+            continue
+        nome_n = _normalizar(el["nome"])
+        pontos = max(_pontuar(a, nome_n) - (0 if a == alvo else 5) for a in alvos)
+        if pontos <= 0:
+            continue
+        if el["tipo"] in _TIPOS_INTERATIVOS:
+            pontos += 10  # texto solto só ganha se não houver botão/item com o nome
+        candidatos.append(((pontos, -el.get("ordem", 0)), el))
+    # Do melhor pro pior: o primeiro que está de fato à vista (não tapado por
+    # outra janela) é o escolhido — a lista da acessibilidade inclui janelas
+    # que estão atrás de outras.
+    for _, el in sorted(candidatos, key=lambda c: c[0], reverse=True):
+        if _esta_a_vista(el):
+            return el["x"], el["y"], el["nome"]
+    return None
+
+
+def _esta_a_vista(el: dict) -> bool:
+    """A janela que está na frente no centro do elemento é a dele?"""
+    janela = el.get("janela") or 0
+    if not janela:
+        return True  # sem como conferir: não descarta
+    try:
+        import win32con
+        import win32gui
+        na_frente = win32gui.GetAncestor(win32gui.WindowFromPoint((el["x"], el["y"])), win32con.GA_ROOT)
+        return na_frente == janela
+    except Exception:
+        return True
+
+
+def _achar_alvo(descricao: str):
+    """(x, y, nome_ou_None) de onde clicar, ou None. Ordem: acessibilidade
+    do Windows (exata) → visão em nuvem com verificação → moondream local."""
+    try:
+        achado = _localizar_por_acessibilidade(descricao)
+        if achado:
+            print(f"  ✓ Achei pela acessibilidade do Windows: '{achado[2]}' em ({achado[0]}, {achado[1]})")
+            return achado
+        print("  (a acessibilidade do Windows não achou, tentando visão)")
+    except Exception as e:
+        print(f"  (acessibilidade falhou: {e}; tentando visão)")
+
+    largura, altura = pyautogui.size()
+    if vision.GROQ_ATIVO:
+        coords = _localizar_na_nuvem(descricao)
+        if coords is None:
+            return None
+        # O modelo erra pra onde aponta com frequência: só clica se uma
+        # segunda olhada (um recorte em volta do ponto) confirmar o alvo.
+        if not vision.confirmar_elemento_em(descricao, coords[0], coords[1]):
+            print(f"  ✗ O recorte em {coords} não confirmou '{descricao}'; não vou clicar às cegas.")
+            return None
+        return coords[0], coords[1], None
+
+    prompt = (
+        f"I need to click on: {descricao}. "
+        f"The screen resolution is {largura}x{altura} pixels. "
+        f"Look at the screen carefully and tell me the EXACT pixel coordinates (X, Y) to click. "
+        f"Respond with ONLY two numbers separated by a comma, like: 450, 320 "
+        f"No explanation needed, just the coordinates."
+    )
+    resposta = vision.perguntar_sobre_tela(prompt)
+    print(f"  → Modelo respondeu: '{resposta.strip()}'")
+    coords = _extrair_coordenadas(resposta, largura, altura)
+    return (coords[0], coords[1], None) if coords else None
+
+
+def _localizar_na_nuvem(descricao: str):
+    """Visão em nuvem (vision.localizar_na_tela): devolve (x, y) já na escala
+    da tela real do pyautogui, ou None se não achou. A imagem enviada ao
+    modelo é redimensionada, então a coordenada dele precisa ser escalada."""
+    achado = vision.localizar_na_tela(descricao)
+    if achado is None:
+        return None
+    x_img, y_img, largura_img, altura_img = achado
+    largura, altura = pyautogui.size()
+    return round(x_img * largura / largura_img), round(y_img * altura / altura_img)
+
+
 def clicar_em(descricao: str) -> str:
     """
     Encontra o elemento descrito na tela e clica nele.
@@ -186,32 +340,15 @@ def clicar_em(descricao: str) -> str:
     Retorna:
         Mensagem descrevendo o que foi feito (ou o erro)
     """
-    largura, altura = pyautogui.size()
-
     print(f"\n  👆 Procurando na tela: '{descricao}'")
 
-    # Monta o prompt em inglês para o moondream
-    # (ele é treinado em inglês, responde melhor assim)
-    prompt = (
-        f"I need to click on: {descricao}. "
-        f"The screen resolution is {largura}x{altura} pixels. "
-        f"Look at the screen carefully and tell me the EXACT pixel coordinates (X, Y) to click. "
-        f"Respond with ONLY two numbers separated by a comma, like: 450, 320 "
-        f"No explanation needed, just the coordinates."
-    )
-
-    resposta = vision.perguntar_sobre_tela(prompt)
-    print(f"  → Modelo respondeu: '{resposta.strip()}'")
-
-    # Tenta extrair as coordenadas da resposta
-    coords = _extrair_coordenadas(resposta, largura, altura)
-
-    if coords is None:
+    achado = _achar_alvo(descricao)
+    if achado is None:
         msg = f"Não encontrei '{descricao}' na tela. Tente descrever de forma diferente."
         print(f"  ✗ {msg}")
         return msg
 
-    x, y = coords
+    x, y, nome = achado
     print(f"  ✓ Elemento encontrado em ({x}, {y})")
     print(f"  🖱️ Movendo mouse e clicando...")
 
@@ -220,7 +357,7 @@ def clicar_em(descricao: str) -> str:
     time.sleep(0.1)  # pequena pausa antes de clicar
     pyautogui.click()
 
-    msg = f"Cliquei em '{descricao}' na posição ({x}, {y})."
+    msg = f"Cliquei em '{nome or descricao}' na posição ({x}, {y})."
     print(f"  ✓ {msg}")
     return msg
 
@@ -230,29 +367,20 @@ def clique_duplo_em(descricao: str) -> str:
     Igual ao clicar_em, mas executa duplo clique.
     Útil para abrir arquivos, pastas, etc.
     """
-    largura, altura = pyautogui.size()
-
-    prompt = (
-        f"I need to double-click on: {descricao}. "
-        f"Screen resolution: {largura}x{altura} pixels. "
-        f"Give me ONLY the pixel coordinates as: X, Y"
-    )
-
-    resposta = vision.perguntar_sobre_tela(prompt)
-    coords = _extrair_coordenadas(resposta, largura, altura)
-
-    if coords is None:
+    achado = _achar_alvo(descricao)
+    if achado is None:
         return f"Não encontrei '{descricao}' na tela."
 
-    x, y = coords
+    x, y, nome = achado
     pyautogui.moveTo(x, y, duration=DURACAO_MOVIMENTO)
     time.sleep(0.1)
     pyautogui.doubleClick()
 
+    alvo = nome or descricao
     return variar(
-        f"Dei duplo clique em '{descricao}' na posição ({x}, {y}).",
-        f"Cliquei em '{descricao}'.",
-        f"Pronto, clique duplo em '{descricao}' feito.",
+        f"Dei duplo clique em '{alvo}' na posição ({x}, {y}).",
+        f"Cliquei em '{alvo}'.",
+        f"Pronto, clique duplo em '{alvo}' feito.",
     )
 
 

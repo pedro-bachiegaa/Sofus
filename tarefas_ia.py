@@ -25,6 +25,7 @@ import re
 import requests
 
 import tarefas_store
+import groq_chaves
 from config import GROQ_API_KEY, OLLAMA_HOST, OLLAMA_MODEL
 from db import _now, get_connection
 
@@ -117,9 +118,8 @@ def _mensagens(contexto: dict) -> list[dict]:
 def _perguntar_groq(contexto: dict) -> dict:
     if not GROQ_API_KEY:
         raise RuntimeError("sem GROQ_API_KEY")
-    resp = requests.post(
+    resp = groq_chaves.post(
         _URL_GROQ,
-        headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
         json={
             "model": MODELO_GROQ,
             "temperature": 0.2,

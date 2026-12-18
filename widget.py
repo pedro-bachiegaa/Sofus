@@ -113,6 +113,7 @@ from clima import eh_pedido_de_previsao_tempo, resolver_previsao_tempo
 import onibus
 import onibus_aviso
 import lugares
+import presenca
 from tasks import (
     eh_pedido_de_cancelar_task,
     eh_pedido_de_criar_task,
@@ -849,6 +850,7 @@ class JanelaFlutuante:
         # falando" em si usa voz.esta_falando_ou_pendente(), não um
         # atributo local — ver comentário lá pro motivo).
         self._voz_mutado = False
+        self._gravando_pedido = threading.Event()  # push-to-talk em andamento
         self._voz_muda_ate = 0.0
         # Até quando o Sofos está esperando a pessoa falar (janela de graça
         # da escuta contínua) — a capivara fica "ouvindo" até lá, inclusive
@@ -1060,6 +1062,13 @@ class JanelaFlutuante:
         # Estado que mudou antes da página existir (ex: já ouvindo) — o
         # _js ignorava tudo até aqui.
         self._ao_mudar_estado(self.estado.atual, "")
+        if not ESCUTA_CONTINUA_ATIVADA:
+            self._js_call("sofosSetPushToTalk")
+            try:
+                import voz
+                voz.precarregar_vivo()
+            except ImportError:
+                pass
         # Sem mais boas-vindas na tela (era "Sofos iniciado. Olá!" etc,
         # ficava parecendo terminal de chat) — só no console, pra quem
         # tá de olho no terminal onde o Sofos foi iniciado.
@@ -1136,11 +1145,57 @@ class JanelaFlutuante:
     def alternar_mudo(self):
         """Botão do mic — não é mais push-to-talk (ver
         _loop_escuta_continua, que já ouve sozinho), só liga/desliga a
-        escuta contínua."""
+        escuta contínua. Com a escuta contínua desligada
+        (SOFOS_ESCUTA_CONTINUA=false) volta a ser push-to-talk: cada clique
+        grava um pedido (ver _ouvir_uma_vez)."""
+        if not ESCUTA_CONTINUA_ATIVADA:
+            if not self._gravando_pedido.is_set():
+                threading.Thread(target=self._ouvir_uma_vez, daemon=True).start()
+            return False
         self._voz_mutado = not self._voz_mutado
         self._js_call("sofosSetMuted", self._voz_mutado)
         self._mostrar("sistema", f"Microfone {'mutado' if self._voz_mutado else 'ativado'}.\n")
         return self._voz_mutado
+
+    def _ouvir_uma_vez(self):
+        """Push-to-talk: grava até o silêncio, transcreve e trata como um
+        pedido falado — sem palavra de ativação, o clique já é o chamado."""
+        try:
+            import voz
+        except ImportError:
+            self._mostrar("erro", "Voz indisponível: instale faster-whisper e sounddevice.\n\n")
+            return
+        if voz.esta_falando_ou_pendente():
+            return  # não grava o próprio áudio do Sofos
+        self._gravando_pedido.set()
+        try:
+            self.estado.definir(Estado.LISTENING)
+            self._js_call("sofosSetNivelMic", 1)
+            try:
+                texto = voz.ouvir_ao_vivo(lambda t: self._js_call("sofosSetParcial", t)).strip()
+            except Exception as e:
+                self._mostrar("erro", f"Erro ao ouvir: {e}\n\n")
+                self._print_console(f"[voz] erro no push-to-talk: {e}")
+                self.estado.definir(Estado.IDLE)
+                return
+            finally:
+                self._js_call("sofosSetNivelMic", 0)
+                self._js_call("sofosSetParcial", "")
+            if not texto:
+                self.estado.definir(Estado.IDLE)
+                return
+            self._mostrar("destaque", f"Você (voz): {texto}\n")
+            self._talvez_saudar_retorno()
+            self._desabilitar_botoes()
+            try:
+                self._processar_texto_interno(texto)
+            except Exception as e:
+                self._mostrar("erro", f"Erro de voz: {e}\n\n")
+                self._print_console(f"[voz] erro ao processar comando: {e}")
+            finally:
+                self._habilitar_botoes()
+        finally:
+            self._gravando_pedido.clear()
 
     def ver_tela(self):
         self._mostrar("destaque", "Você: [capturando tela...]\n")
@@ -2276,6 +2331,19 @@ class JanelaFlutuante:
         self._desabilitar_botoes()
 
         try:
+            if vision.GROQ_ATIVO:
+                # Visão em nuvem já responde em português, sem tradução.
+                resposta_pt = vision.perguntar_sobre_tela(
+                    "Descreva em português do Brasil, de forma curta e natural, o que está na "
+                    "tela: quais programas estão abertos e qual é o conteúdo principal."
+                )
+                self._mostrar("normal", f"Sofos (visão): {resposta_pt}\n\n")
+                self._atualizar_status("Pronto.")
+                if VOZ_ATIVADA:
+                    import voz
+                    voz.falar(resposta_pt)
+                return
+
             # moondream descreve em inglês
             descricao_en = vision.perguntar_sobre_tela(
                 "Describe everything you see on the screen in detail. "
@@ -2317,7 +2385,20 @@ class JanelaFlutuante:
         self._desabilitar_botoes()
 
         try:
-            resultado = clique.clicar_em(alvo)
+            # Permission Manager (computer.mouse = CONFIRMAR): só tira o print
+            # e clica depois do "sim" — nada da tela vai pra nuvem antes.
+            try:
+                resultado = permissions.executar(
+                    "computer.mouse", f"clicar em '{alvo}' na tela",
+                    lambda: clique.clicar_em(alvo),
+                )
+            except permissions.PrecisaConfirmacao as exc:
+                self._mostrar("aviso", f"Sofos: {exc.mensagem}\n\n")
+                self._atualizar_status("Aguardando confirmação...")
+                if VOZ_ATIVADA:
+                    import voz
+                    voz.falar(f"Quer que eu clique em {alvo} na tela?")
+                return
             self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
             self._atualizar_status("Pronto.")
 
@@ -3050,7 +3131,7 @@ class JanelaFlutuante:
         self._atualizar_status("Consultando downloads...")
         self._desabilitar_botoes()
         try:
-            resultado = resolver_pergunta_downloads(texto)
+            resultado = resolver_pergunta_downloads(texto, abrir=True)
             self._mostrar("sucesso", f"Sofos: {resultado}\n\n")
             self._atualizar_status("Pronto.")
             if VOZ_ATIVADA:
@@ -3340,16 +3421,22 @@ class JanelaFlutuante:
                 mensagens = get_all_messages()
             except Exception:
                 continue
-            novas = mensagens[vistas:]
+            primeira, novas = vistas, mensagens[vistas:]
             vistas = len(mensagens)
             if novas:
                 self.estado.definir_se_livre(Estado.MOBILE)  # capivara do tablet
-            for msg in novas:
+            for i, msg in enumerate(novas, primeira):
+                texto = msg["content"]
                 if msg["role"] == "user":
-                    self._mostrar("destaque", f"Você (mobile): {msg['content']}\n")
+                    self._mostrar("destaque", f"Você (mobile): {texto}\n")
+                elif presenca.eh_aviso(texto, mensagens[i - 1]["role"] if i else None):
+                    presenca.entregar(texto, lambda t=texto: self._entregar_aviso(t))
                 else:
-                    self._mostrar("normal", f"Sofos (mobile): {msg['content']}\n\n")
-                    self._talvez_falar_aviso(msg["content"])
+                    self._mostrar("normal", f"Sofos (mobile): {texto}\n\n")
+
+    def _entregar_aviso(self, texto: str):
+        self._mostrar("normal", f"Sofos (mobile): {texto}\n\n")
+        self._talvez_falar_aviso(texto)
 
     def _talvez_falar_aviso(self, texto: str):
         """Aviso de WhatsApp (whatsapp/index.js) ou de lugar (lugares.py)
@@ -3372,7 +3459,7 @@ class JanelaFlutuante:
         while True:
             time.sleep(LEMBRETE_POLL_INTERVAL)
             try:
-                if lembretes_checar_e_notificar():
+                if lembretes_checar_e_notificar(presenca.entregar):
                     self.estado.definir_se_livre(Estado.ALERT)  # capivara do "!"
             except Exception as e:
                 self._print_console(f"[lembretes] erro ao checar: {e}")
